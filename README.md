@@ -2,7 +2,14 @@
 
 ASP.NET Core modular monolith implementing the master specification in [complete-system-specification---dhanhq-c-option-buying-agent.md](docs/complete-system-specification---dhanhq-c-option-buying-agent.md).
 
-See [docs/PROGRESS_REPORT.md](docs/PROGRESS_REPORT.md) for the complete **Planned vs. Completed** tracking report against every requirement section.
+## Documentation Index
+
+| Document | Purpose |
+| :--- | :--- |
+| [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) | **Start here** — obtaining credentials, complete env var reference, running in **every environment** (local `.NET`, backtest, Docker Compose, K8s, production VM), and troubleshooting. |
+| [docs/K8S_LOCAL_DEPLOYMENT.md](docs/K8S_LOCAL_DEPLOYMENT.md) | Dedicated **Docker Desktop Kubernetes** deployment guide & Telegram webhook tunneling. |
+| [docs/PROGRESS_REPORT.md](docs/PROGRESS_REPORT.md) | **Planned vs. Completed** implementation matrix against the master spec. |
+| [docs/complete-system-specification---dhanhq-c-option-buying-agent.md](docs/complete-system-specification---dhanhq-c-option-buying-agent.md) | Master technical & functional specification (v1.0). |
 
 ## Architecture
 
@@ -23,42 +30,40 @@ DhanTradingAgent.sln
     └── TradingAgent.Backtest/        # Historical 5m Futures + Rolling Option replay CLI (with --demo mode)
 ```
 
-## Quick Start
+## Quick Start (All Environments)
+
+See [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) for full credential setup and Windows/macOS/Linux examples.
 
 1. **Copy environment template:**
    ```bash
    cp .env.example .env
    ```
-   Fill in `DHAN_CLIENT_ID`, `DHAN_ACCESS_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_SECRET_TOKEN`, `TELEGRAM_OWNER_CHAT_ID`, and `OPENAI_OR_GEMINI_API_KEY`. `EXECUTION_MODE` defaults to `PAPER`.
 
-2. **Build & Test locally:**
+2. **Build, Test & Backtest:**
    ```bash
    dotnet build DhanTradingAgent.sln -c Release
    dotnet test DhanTradingAgent.sln -c Release
+   dotnet run --project tests/TradingAgent.Backtest -c Release -- --demo --days 30
    ```
 
-3. **Run Backtest Harness:**
+3. **Run Directly as Local `.NET` Process:**
    ```bash
-   # Offline synthetic replay smoke test:
-   dotnet run --project tests/TradingAgent.Backtest -c Release -- --demo --days 30
-
-   # Live DhanHQ historical replay:
-   DHAN_CLIENT_ID=... DHAN_ACCESS_TOKEN=... BACKTEST_FUTURES_SECURITY_ID=... \
-     dotnet run --project tests/TradingAgent.Backtest -c Release -- --days 60
+   docker compose up -d postgres redis
+   EXECUTION_MODE=PAPER \
+     POSTGRES_CONNECTION_STRING="Host=localhost;Port=5432;Database=trading_agent;Username=trader;Password=trader_change_me" \
+     REDIS_CONNECTION_STRING="localhost:6379" \
+     dotnet run --project src/TradingAgent.Host --urls http://localhost:8080
    ```
 
 4. **Run with Docker Desktop Kubernetes (Local):**
-   See [docs/K8S_LOCAL_DEPLOYMENT.md](docs/K8S_LOCAL_DEPLOYMENT.md).
    ```powershell
-   # Windows PowerShell
-   .\k8s\deploy-local.ps1
+   .\k8s\deploy-local.ps1   # Windows PowerShell
    ```
    ```bash
-   # macOS / Linux
-   ./k8s/deploy-local.sh
+   ./k8s/deploy-local.sh    # macOS / Linux
    ```
 
-5. **Run with Docker Compose (PostgreSQL 16 + Redis 7 + Host):**
+5. **Run with Docker Compose (Full Stack):**
    ```bash
    docker compose up --build -d
    curl http://localhost:8080/health
@@ -66,6 +71,6 @@ DhanTradingAgent.sln
    ```
 
 ## Safety Defaults
-- `EXECUTION_MODE=PAPER` is the default everywhere (`appsettings.json`, `.env.example`, `Dockerfile`, `docker-compose.yml`).
+- `EXECUTION_MODE=PAPER` is the default everywhere (`appsettings.json`, `.env.example`, `Dockerfile`, `docker-compose.yml`, `k8s/configmap.yaml`).
 - `POST /v2/orders` uses a **non-retrying** `HttpClient` and reconciles ambiguous failures via `GET /v2/orders/external/{correlationId}`.
 - Every live execution requires Telegram inline button confirmation by `TELEGRAM_OWNER_CHAT_ID` + Redis lock + `PreTradeRiskGate` checks (`TTL`, `<= 3%` slippage, drawdown, consecutive losses, cooldown, margin).
