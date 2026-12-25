@@ -47,7 +47,18 @@ DhanTradingAgent.sln
      dotnet run --project tests/TradingAgent.Backtest -c Release -- --days 60
    ```
 
-4. **Run with Docker Compose (PostgreSQL 16 + Redis 7 + Host):**
+4. **Run with Docker Desktop Kubernetes (Local):**
+   See [docs/K8S_LOCAL_DEPLOYMENT.md](docs/K8S_LOCAL_DEPLOYMENT.md).
+   ```powershell
+   # Windows PowerShell
+   .\k8s\deploy-local.ps1
+   ```
+   ```bash
+   # macOS / Linux
+   ./k8s/deploy-local.sh
+   ```
+
+5. **Run with Docker Compose (PostgreSQL 16 + Redis 7 + Host):**
    ```bash
    docker compose up --build -d
    curl http://localhost:8080/health

@@ -108,8 +108,7 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
                 if (result.MessageType != WebSocketMessageType.Binary) continue;
 
                 LastTickAtUtc = DateTime.UtcNow;
-                var frameSpan = messageBuffer.GetBuffer().AsSpan(0, (int)messageBuffer.Length);
-                var packets = DhanBinaryPacketDecoder.DecodeFrame(frameSpan);
+                var packets = DecodeMessageBuffer(messageBuffer);
                 foreach (var pkt in packets)
                 {
                     if (pkt.DisconnectCode.HasValue)
@@ -220,6 +219,9 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
         var query = $"version=2&token={Uri.EscapeDataString(_options.AccessToken)}&clientId={Uri.EscapeDataString(_options.ClientId)}&authType=2";
         return new Uri($"{baseUrl}?{query}");
     }
+
+    private static List<DecodedFeedPacket> DecodeMessageBuffer(MemoryStream messageBuffer) =>
+        DhanBinaryPacketDecoder.DecodeFrame(messageBuffer.GetBuffer().AsSpan(0, (int)messageBuffer.Length));
 
     private static string SubscriptionKey(DhanExchangeSegment segment, string securityId) => $"{(byte)segment}:{securityId}";
 }

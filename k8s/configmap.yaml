@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trading-agent-config
+  namespace: trading-agent
+data:
+  # Safety default: ALWAYS PAPER on startup. Switch to LIVE only after 10-day paper validation.
+  EXECUTION_MODE: "PAPER"
+  TZ: "Asia/Kolkata"
+  ASPNETCORE_URLS: "http://+:8080"
+  ASPNETCORE_ENVIRONMENT: "Production"
+
+  # Risk & Strategy Guardrails
+  CAPITAL_INR: "200000"
+  MAX_RISK_PER_TRADE_PCT: "0.015"
+  MAX_DAILY_DRAWDOWN_PCT: "0.04"
+  MAX_SLIPPAGE_PCT: "0.03"
+  MAX_OPEN_POSITIONS: "1"
+  PROPOSAL_TTL_SECONDS: "180"
+
+  # AI Provider Configuration (API key comes from trading-agent-secrets)
+  AI_PROVIDER: "OpenAI"
+  AI_MODEL_ID: "gpt-4o-mini"
+
+  # Cluster Service Endpoints
+  REDIS_CONNECTION_STRING: "redis:6379"
+  POSTGRES_DB: "trading_agent"
+  POSTGRES_USER: "trader"
+  POSTGRES_HOST: "postgres"

@@ -1,0 +1,14 @@
+.git
+.env
+.env.local
+k8s/secret.yaml
+**/bin
+**/obj
+logs
+data
+*.log
+*.csv
+TestResults
+.vs
+.vscode
+.idea

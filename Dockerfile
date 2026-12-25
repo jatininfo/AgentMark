@@ -1,7 +1,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-COPY Directory.Build.props Directory.Packages.props DhanTradingAgent.sln ./
+COPY Directory.Build.props Directory.Packages.props ./
 COPY src/TradingAgent.Domain/*.csproj src/TradingAgent.Domain/
 COPY src/TradingAgent.DhanClient/*.csproj src/TradingAgent.DhanClient/
 COPY src/TradingAgent.MarketData/*.csproj src/TradingAgent.MarketData/
@@ -10,10 +10,8 @@ COPY src/TradingAgent.Agent/*.csproj src/TradingAgent.Agent/
 COPY src/TradingAgent.Execution/*.csproj src/TradingAgent.Execution/
 COPY src/TradingAgent.Infrastructure/*.csproj src/TradingAgent.Infrastructure/
 COPY src/TradingAgent.Host/*.csproj src/TradingAgent.Host/
-COPY tests/TradingAgent.UnitTests/*.csproj tests/TradingAgent.UnitTests/
-COPY tests/TradingAgent.Backtest/*.csproj tests/TradingAgent.Backtest/
 
-RUN dotnet restore DhanTradingAgent.sln
+RUN dotnet restore src/TradingAgent.Host/TradingAgent.Host.csproj
 
 COPY src/ src/
 RUN dotnet publish src/TradingAgent.Host/TradingAgent.Host.csproj -c Release -o /app/publish --no-restore
