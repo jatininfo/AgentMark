@@ -1,0 +1,196 @@
+using System.Threading.Channels;
+using TradingAgent.Domain.Enums;
+using TradingAgent.Domain.Models;
+
+namespace TradingAgent.Domain.Interfaces;
+
+public interface IDhanScripMasterService
+{
+    Task SyncAsync(CancellationToken ct = default);
+    ScripInstrument? GetCurrentMonthFuture(string underlying, DateOnly asOfIst);
+    IReadOnlyList<DateOnly> GetUpcomingOptionExpiries(string underlying, DateOnly asOfIst);
+    ScripInstrument? GetOptionContract(string underlying, DateOnly expiry, decimal strike, OptionType optionType);
+    ScripInstrument? GetBySecurityId(string securityId);
+    int GetLotSize(string underlying, int fallback);
+    IReadOnlyList<ScripInstrument> AllInstruments { get; }
+    DateTime? LastSyncedAtUtc { get; }
+}
+
+public interface IDhanRestClient
+{
+    Task<bool> CheckProfileHealthAsync(CancellationToken ct = default);
+    Task<FundLimitSnapshot> GetFundLimitAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<BrokerPosition>> GetPositionsAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<DateOnly>> GetOptionExpiryListAsync(int underlyingScrip, string underlyingSeg, CancellationToken ct = default);
+    Task<OptionChainSnapshot> GetOptionChainAsync(int underlyingScrip, string underlyingSeg, DateOnly expiryDate, string underlyingSymbol, CancellationToken ct = default);
+    Task<IReadOnlyList<Candle>> GetIntradayHistoricalAsync(string securityId, string exchangeSegment, string instrument, int intervalMinutes, DateTime fromUtc, DateTime toUtc, CancellationToken ct = default);
+    Task<IReadOnlyList<Candle>> GetDailyHistoricalAsync(string securityId, string exchangeSegment, string instrument, DateOnly fromDate, DateOnly toDate, int expiryCode = 0, CancellationToken ct = default);
+    Task<IReadOnlyList<Candle>> GetRollingOptionHistoricalAsync(string securityId, string exchangeSegment, string instrument, int intervalMinutes, string expiryFlag, int expiryCode, string strike, OptionType optionType, DateOnly fromDate, DateOnly toDate, CancellationToken ct = default);
+    Task<OrderResult> PlaceOrderAsync(OrderRequest request, CancellationToken ct = default);
+    Task<OrderResult> ModifyOrderAsync(string brokerOrderId, OrderType orderType, int quantity, decimal price, decimal triggerPrice, string validity = "DAY", CancellationToken ct = default);
+    Task<bool> CancelOrderAsync(string brokerOrderId, CancellationToken ct = default);
+    Task<OrderResult?> GetOrderByCorrelationIdAsync(string correlationId, CancellationToken ct = default);
+    Task<IReadOnlyList<OrderUpdateEvent>> GetOrderBookAsync(CancellationToken ct = default);
+}
+
+public interface IMarketFeedStatus
+{
+    bool IsMarketFeedConnected { get; }
+    bool IsOrderFeedConnected { get; }
+    DateTime? LastMarketTickAtUtc { get; }
+}
+
+public interface IMarketFeedSubscriptionManager
+{
+    Task SubscribeAsync(IReadOnlyCollection<(DhanExchangeSegment Segment, string SecurityId)> instruments, int requestCode = 21, CancellationToken ct = default);
+    Task UnsubscribeAsync(IReadOnlyCollection<(DhanExchangeSegment Segment, string SecurityId)> instruments, CancellationToken ct = default);
+}
+
+public interface ITickPublisher
+{
+    ValueTask PublishAsync(Tick tick, CancellationToken ct = default);
+}
+
+public interface ICandleFeed
+{
+    ChannelReader<Candle> ClosedCandles { get; }
+    IReadOnlyList<Candle> GetHistory(string securityId, CandleTimeframe timeframe);
+    decimal GetSessionVwap(string securityId);
+    void WarmUp(string securityId, IEnumerable<Candle> historicalFiveMinuteCandles);
+}
+
+public interface IOptionChainSnapshotStore
+{
+    void RecordSnapshot(OptionChainSnapshot snapshot);
+    OptionChainSnapshot? GetLatest(string underlying);
+    OiChangeEvaluation EvaluateOiUnwinding(string underlying, decimal futuresPrice, TradeDirection direction, int lookbackMinutes, decimal dominanceRatio);
+}
+
+public interface IVixProvider
+{
+    decimal CurrentVix { get; }
+    decimal Vix5DaySlope { get; }
+    string RegimeLabel { get; }
+    Task RefreshAsync(CancellationToken ct = default);
+}
+
+public interface IStrategy
+{
+    string Name { get; }
+    SignalEvent? EvaluateCandleClose(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap);
+}
+
+public interface IDynamicStrikeSelector
+{
+    SelectedContract? SelectContract(SignalEvent signal, OptionChainSnapshot currentExpiryChain, OptionChainSnapshot? nextExpiryChain, DateOnly tradingDateIst);
+}
+
+public interface IAiEnrichmentAgent
+{
+    Task<AiEnrichmentResult> EnrichAsync(SignalEvent signal, SelectedContract contract, CancellationToken ct = default);
+}
+
+public interface IPortfolioContextProvider
+{
+    Task<FundLimitSnapshot> GetFundLimitAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<BrokerPosition>> GetOpenPositionsAsync(CancellationToken ct = default);
+    Task<DailyRiskState> GetDailyRiskStateAsync(CancellationToken ct = default);
+}
+
+public interface IMarketContextProvider
+{
+    Task<MarketContextSnapshot> GetMarketContextAsync(string underlying, CancellationToken ct = default);
+}
+
+public interface INewsContextProvider
+{
+    Task<IReadOnlyList<NewsHeadline>> GetRecentHeadlinesAsync(string underlying, CancellationToken ct = default);
+}
+
+public interface ITradeProposalRepository
+{
+    Task CreateAsync(TradeProposal proposal, CancellationToken ct = default);
+    Task<TradeProposal?> GetByIdAsync(Guid proposalId, CancellationToken ct = default);
+    Task UpdateStatusAsync(Guid proposalId, ProposalStatus status, string? notes = null, DateTime? decidedAtUtc = null, long? telegramMessageId = null, CancellationToken ct = default);
+    Task<IReadOnlyList<TradeProposal>> GetExpiredNotifiedAsync(DateTime utcNow, CancellationToken ct = default);
+    Task<IReadOnlyList<TradeProposal>> GetRecentAsync(int limit = 20, CancellationToken ct = default);
+}
+
+public interface IOrderAuditRepository
+{
+    Task AddAsync(OrderAuditRecord record, CancellationToken ct = default);
+    Task<IReadOnlyList<OrderAuditRecord>> GetByProposalIdAsync(Guid proposalId, CancellationToken ct = default);
+}
+
+public interface IStrategySignalLogRepository
+{
+    Task AddAsync(StrategySignalLogRecord record, CancellationToken ct = default);
+}
+
+public interface IPositionRepository
+{
+    Task UpsertAsync(PositionState position, CancellationToken ct = default);
+    Task<IReadOnlyList<PositionState>> GetOpenPositionsAsync(CancellationToken ct = default);
+    Task<PositionState?> GetByIdAsync(Guid positionId, CancellationToken ct = default);
+}
+
+public interface IRedisStateService
+{
+    Task<bool> TryAcquireProposalLockAsync(Guid proposalId, TimeSpan ttl, CancellationToken ct = default);
+    Task ReleaseProposalLockAsync(Guid proposalId, CancellationToken ct = default);
+    Task SetCooldownAsync(string underlying, TimeSpan duration, CancellationToken ct = default);
+    Task<bool> IsInCooldownAsync(string underlying, CancellationToken ct = default);
+    Task SetLtpAsync(string securityId, decimal ltp, CancellationToken ct = default);
+    Task<decimal?> GetLtpAsync(string securityId, CancellationToken ct = default);
+    Task<decimal> AddDailyPnlAsync(DateOnly dateIst, decimal deltaInr, CancellationToken ct = default);
+    Task<decimal> GetDailyPnlAsync(DateOnly dateIst, CancellationToken ct = default);
+    Task<int> IncrementConsecutiveLossesAsync(DateOnly dateIst, CancellationToken ct = default);
+    Task ResetConsecutiveLossesAsync(DateOnly dateIst, CancellationToken ct = default);
+    Task<int> GetConsecutiveLossesAsync(DateOnly dateIst, CancellationToken ct = default);
+    Task SetSystemHaltedAsync(bool halted, string? reason = null, CancellationToken ct = default);
+    Task<(bool Halted, string? Reason)> GetSystemHaltedAsync(CancellationToken ct = default);
+}
+
+public interface IPreTradeRiskGate
+{
+    Task<RiskGateResult> ValidateAsync(TradeProposal proposal, int requestedLots, CancellationToken ct = default);
+}
+
+public interface IExecutionAdapter
+{
+    ExecutionMode Mode { get; }
+    Task<OrderResult> PlaceOrderAsync(OrderRequest request, CancellationToken ct = default);
+    Task<OrderResult> ModifyOrderAsync(string brokerOrderId, OrderType orderType, int quantity, decimal price, decimal triggerPrice, CancellationToken ct = default);
+    Task<bool> CancelOrderAsync(string brokerOrderId, CancellationToken ct = default);
+    Task<OrderResult?> ReconcileOrderAsync(string correlationId, CancellationToken ct = default);
+}
+
+public interface IPositionMonitor
+{
+    IReadOnlyCollection<PositionState> OpenPositions { get; }
+    Task RegisterPositionAsync(PositionState position, CancellationToken ct = default);
+    Task OnOptionTickAsync(Tick tick, CancellationToken ct = default);
+    Task OnFuturesCandleCloseAsync(Candle closedCandle, decimal ema9, CancellationToken ct = default);
+    Task OnOrderUpdateAsync(OrderUpdateEvent orderUpdate, CancellationToken ct = default);
+    Task SquareOffAllAsync(ExitReason reason, CancellationToken ct = default);
+    Task RehydrateAsync(CancellationToken ct = default);
+}
+
+public interface ITelegramHitlService
+{
+    Task<long?> SendTradeProposalAsync(TradeProposal proposal, decimal availableMargin, decimal dailyPnl, CancellationToken ct = default);
+    Task SendAlertAsync(string message, CancellationToken ct = default);
+    Task UpdateProposalMessageAsync(long messageId, string statusText, CancellationToken ct = default);
+}
+
+public interface IProposalOrchestrator
+{
+    Task HandleSignalAsync(SignalEvent signal, CancellationToken ct = default);
+    Task HandleUserDecisionAsync(Guid proposalId, bool approved, bool halfQuantity, long fromChatId, CancellationToken ct = default);
+}
+
+public interface IKillSwitchService
+{
+    Task ExecuteKillSwitchAsync(string reason, CancellationToken ct = default);
+    Task ResumeAsync(CancellationToken ct = default);
+}

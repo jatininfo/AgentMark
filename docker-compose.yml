@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: trading-agent-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: trading_agent
+      POSTGRES_USER: trader
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trader_change_me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trader -d trading_agent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: trading-agent-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  trading-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading-agent-host
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      EXECUTION_MODE: ${EXECUTION_MODE:-PAPER}
+      POSTGRES_CONNECTION_STRING: Host=postgres;Database=trading_agent;Username=trader;Password=${POSTGRES_PASSWORD:-trader_change_me}
+      REDIS_CONNECTION_STRING: redis:6379
+      TZ: Asia/Kolkata
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:
+  redisdata:

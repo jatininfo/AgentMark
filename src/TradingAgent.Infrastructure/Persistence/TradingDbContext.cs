@@ -1,0 +1,150 @@
+using Microsoft.EntityFrameworkCore;
+using TradingAgent.Domain.Enums;
+
+namespace TradingAgent.Infrastructure.Persistence;
+
+public sealed class TradeProposalEntity
+{
+    public Guid ProposalId { get; set; }
+    public Guid SignalId { get; set; }
+    public string Underlying { get; set; } = string.Empty;
+    public TradeDirection Direction { get; set; }
+    public string ContractJson { get; set; } = "{}";
+    public int Quantity { get; set; }
+    public int Lots { get; set; }
+    public decimal EntryPrice { get; set; }
+    public decimal HardSlPrice { get; set; }
+    public decimal Target1Price { get; set; }
+    public decimal StructuralSlFutures { get; set; }
+    public decimal MaxRiskInr { get; set; }
+    public int AiConfidenceScore { get; set; }
+    public string AiRationaleJson { get; set; } = "[]";
+    public ProposalStatus Status { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime ExpiresAtUtc { get; set; }
+    public DateTime? DecidedAtUtc { get; set; }
+    public string? DecisionNotes { get; set; }
+    public long? TelegramMessageId { get; set; }
+}
+
+public sealed class OrderAuditLogEntity
+{
+    public Guid AuditId { get; set; }
+    public Guid ProposalId { get; set; }
+    public string CorrelationId { get; set; } = string.Empty;
+    public string? BrokerOrderId { get; set; }
+    public string SecurityId { get; set; } = string.Empty;
+    public string TradingSymbol { get; set; } = string.Empty;
+    public OrderSide Side { get; set; }
+    public OrderType OrderType { get; set; }
+    public int Quantity { get; set; }
+    public decimal RequestedPrice { get; set; }
+    public decimal TriggerPrice { get; set; }
+    public decimal? FillPrice { get; set; }
+    public BrokerOrderStatus Status { get; set; }
+    public string ExecutionMode { get; set; } = "PAPER";
+    public string? ErrorMessage { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+}
+
+public sealed class StrategySignalLogEntity
+{
+    public Guid LogId { get; set; }
+    public Guid SignalId { get; set; }
+    public string StrategyName { get; set; } = string.Empty;
+    public string Underlying { get; set; } = string.Empty;
+    public TradeDirection Direction { get; set; }
+    public decimal FuturesPrice { get; set; }
+    public decimal Rvol { get; set; }
+    public decimal Vix { get; set; }
+    public decimal Vix5DaySlope { get; set; }
+    public bool PassedFilters { get; set; }
+    public string OutcomeReason { get; set; } = string.Empty;
+    public DateTime RecordedAtUtc { get; set; }
+}
+
+public sealed class PositionEntity
+{
+    public Guid PositionId { get; set; }
+    public Guid ProposalId { get; set; }
+    public string Underlying { get; set; } = string.Empty;
+    public string FuturesSecurityId { get; set; } = string.Empty;
+    public string OptionSecurityId { get; set; } = string.Empty;
+    public string TradingSymbol { get; set; } = string.Empty;
+    public TradeDirection Direction { get; set; }
+    public decimal EntryPrice { get; set; }
+    public int InitialQuantity { get; set; }
+    public int RemainingQuantity { get; set; }
+    public int LotSize { get; set; }
+    public decimal StructuralSlFutures { get; set; }
+    public decimal SessionVwapAtEntry { get; set; }
+    public decimal HardSlPrice { get; set; }
+    public decimal Target1Price { get; set; }
+    public decimal HardSlPct { get; set; }
+    public int TimeStopMinutes { get; set; }
+    public decimal TimeStopTargetPct { get; set; }
+    public DateTime OpenedAtUtc { get; set; }
+    public string? BrokerHardSlOrderId { get; set; }
+    public bool IsTarget1Hit { get; set; }
+    public bool IsBreakevenMoved { get; set; }
+    public bool IsClosed { get; set; }
+    public decimal RealizedPnlInr { get; set; }
+    public decimal? ExitPrice { get; set; }
+    public ExitReason ExitReason { get; set; }
+    public DateTime? ClosedAtUtc { get; set; }
+}
+
+public sealed class TradingDbContext : DbContext
+{
+    public DbSet<TradeProposalEntity> TradeProposals => Set<TradeProposalEntity>();
+    public DbSet<OrderAuditLogEntity> OrderAuditLogs => Set<OrderAuditLogEntity>();
+    public DbSet<StrategySignalLogEntity> StrategySignalLogs => Set<StrategySignalLogEntity>();
+    public DbSet<PositionEntity> Positions => Set<PositionEntity>();
+
+    public TradingDbContext(DbContextOptions<TradingDbContext> options) : base(options) { }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<TradeProposalEntity>(e =>
+        {
+            e.ToTable("trade_proposals");
+            e.HasKey(x => x.ProposalId);
+            e.Property(x => x.ContractJson).HasColumnType("jsonb");
+            e.Property(x => x.AiRationaleJson).HasColumnType("jsonb");
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+            e.HasIndex(x => new { x.Status, x.ExpiresAtUtc });
+            e.HasIndex(x => x.CreatedAtUtc);
+        });
+
+        modelBuilder.Entity<OrderAuditLogEntity>(e =>
+        {
+            e.ToTable("order_audit_logs");
+            e.HasKey(x => x.AuditId);
+            e.Property(x => x.Side).HasConversion<string>().HasMaxLength(8);
+            e.Property(x => x.OrderType).HasConversion<string>().HasMaxLength(24);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(24);
+            e.HasIndex(x => x.ProposalId);
+            e.HasIndex(x => x.CorrelationId);
+        });
+
+        modelBuilder.Entity<StrategySignalLogEntity>(e =>
+        {
+            e.ToTable("strategy_signal_logs");
+            e.HasKey(x => x.LogId);
+            e.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+            e.HasIndex(x => x.SignalId);
+            e.HasIndex(x => x.RecordedAtUtc);
+        });
+
+        modelBuilder.Entity<PositionEntity>(e =>
+        {
+            e.ToTable("positions");
+            e.HasKey(x => x.PositionId);
+            e.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.ExitReason).HasConversion<string>().HasMaxLength(32);
+            e.HasIndex(x => x.IsClosed);
+            e.HasIndex(x => x.ProposalId);
+        });
+    }
+}

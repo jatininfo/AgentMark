@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TradingAgent.Domain\TradingAgent.Domain.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.DhanClient\TradingAgent.DhanClient.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.MarketData\TradingAgent.MarketData.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Strategies\TradingAgent.Strategies.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Execution\TradingAgent.Execution.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+</Project>

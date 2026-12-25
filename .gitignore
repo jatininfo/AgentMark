@@ -1,0 +1,30 @@
+## .NET build outputs
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+.vscode/
+TestResults/
+coverage/
+*.nupkg
+
+## Environment & secrets
+.env
+.env.local
+appsettings.Local.json
+*.pfx
+*.pem
+
+## Logs & runtime data
+logs/
+data/
+*.log
+*.csv
+
+## OS files
+.DS_Store
+Thumbs.db

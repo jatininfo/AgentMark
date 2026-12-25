@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Strict boundary: zero dependency on AI, Telegram, or Broker HTTP clients -->
+  <ItemGroup>
+    <ProjectReference Include="..\TradingAgent.Domain\TradingAgent.Domain.csproj" />
+    <ProjectReference Include="..\TradingAgent.MarketData\TradingAgent.MarketData.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Skender.Stock.Indicators" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+  </ItemGroup>
+</Project>

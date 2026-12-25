@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TradingAgent.Domain\TradingAgent.Domain.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.DhanClient\TradingAgent.DhanClient.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.MarketData\TradingAgent.MarketData.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Strategies\TradingAgent.Strategies.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Agent\TradingAgent.Agent.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Execution\TradingAgent.Execution.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Infrastructure\TradingAgent.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="NSubstitute" />
+  </ItemGroup>
+</Project>

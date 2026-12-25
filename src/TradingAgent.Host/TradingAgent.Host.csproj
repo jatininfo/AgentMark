@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <ProjectReference Include="..\TradingAgent.Domain\TradingAgent.Domain.csproj" />
+    <ProjectReference Include="..\TradingAgent.DhanClient\TradingAgent.DhanClient.csproj" />
+    <ProjectReference Include="..\TradingAgent.MarketData\TradingAgent.MarketData.csproj" />
+    <ProjectReference Include="..\TradingAgent.Strategies\TradingAgent.Strategies.csproj" />
+    <ProjectReference Include="..\TradingAgent.Agent\TradingAgent.Agent.csproj" />
+    <ProjectReference Include="..\TradingAgent.Execution\TradingAgent.Execution.csproj" />
+    <ProjectReference Include="..\TradingAgent.Infrastructure\TradingAgent.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="Serilog.Formatting.Compact" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,130 @@
+using TradingAgent.Domain.Enums;
+
+namespace TradingAgent.Domain.Configuration;
+
+public sealed class TradingOptions
+{
+    public const string SectionName = "Trading";
+
+    /// <summary>Default MUST always be Paper for safety.</summary>
+    public ExecutionMode ExecutionMode { get; set; } = ExecutionMode.Paper;
+    public string PrimaryUnderlying { get; set; } = "NIFTY";
+    public string PrimarySpotSecurityId { get; set; } = "13";
+    public string PrimarySpotSegment { get; set; } = "IDX_I";
+    public string IndiaVixSecurityId { get; set; } = "21";
+    public string BankNiftySecurityId { get; set; } = "25";
+    public int DefaultNiftyLotSize { get; set; } = 65;
+    public bool EnableStockBasket { get; set; } = false;
+    public string[] StockBasketSymbols { get; set; } =
+    [
+        "RELIANCE", "HDFCBANK", "ICICIBANK", "SBIN", "INFY", "TCS", "TATAMOTORS"
+    ];
+    public int ProposalTtlSeconds { get; set; } = 180;
+    public int OptionChainPollIntervalSeconds { get; set; } = 60;
+    public TimeOnly ScripMasterSyncTimeIst { get; set; } = new(8, 30, 0);
+    public TimeOnly TokenHealthCheckTimeIst { get; set; } = new(8, 40, 0);
+    public TimeOnly HardSquareOffTimeIst { get; set; } = new(15, 15, 0);
+}
+
+public sealed class DhanOptions
+{
+    public const string SectionName = "Dhan";
+
+    public string ClientId { get; set; } = string.Empty;
+    public string AccessToken { get; set; } = string.Empty;
+    public string RestBaseUrl { get; set; } = "https://api.dhan.co/v2";
+    public string MarketFeedWsUrl { get; set; } = "wss://api-feed.dhan.co";
+    public string OrderUpdateWsUrl { get; set; } = "wss://api-order-update.dhan.co";
+    public string ScripMasterCsvUrl { get; set; } = "https://images.dhan.co/api-data/api-scrip-master.csv";
+    public int OrderRateLimitPerSecond { get; set; } = 10;
+    public int DataRateLimitPerSecond { get; set; } = 5;
+    public int OptionChainMinIntervalMs { get; set; } = 3100;
+    public int WsHeartbeatWatchdogSeconds { get; set; } = 15;
+    public int HttpTimeoutSeconds { get; set; } = 10;
+    public bool UseStopLossLimitOnOptions { get; set; } = true;
+    public decimal StopLossLimitBufferPct { get; set; } = 0.02m;
+}
+
+public sealed class RiskOptions
+{
+    public const string SectionName = "Risk";
+
+    public decimal CapitalInr { get; set; } = 200_000m;
+    public decimal MaxRiskPerTradePct { get; set; } = 0.015m;
+    public decimal MaxDailyDrawdownPct { get; set; } = 0.04m;
+    public decimal MaxSlippagePct { get; set; } = 0.03m;
+    public int MaxConsecutiveLosses { get; set; } = 2;
+    public int MaxOpenPositions { get; set; } = 1;
+    public int SymbolCooldownMinutes { get; set; } = 30;
+    public bool AllowOneLotFloorOverride { get; set; } = true;
+    public decimal BacktestCostPerLotRoundTripInr { get; set; } = 100m;
+}
+
+public sealed class StrategyOptions
+{
+    public const string SectionName = "Strategy";
+
+    public string Name { get; set; } = "VSqueezeOptionStrategy";
+    public TimeOnly MorningWindowStartIst { get; set; } = new(9, 30, 0);
+    public TimeOnly MorningWindowEndIst { get; set; } = new(11, 15, 0);
+    public TimeOnly AfternoonWindowStartIst { get; set; } = new(13, 30, 0);
+    public TimeOnly AfternoonWindowEndIst { get; set; } = new(14, 45, 0);
+
+    public int BollingerPeriod { get; set; } = 20;
+    public double BollingerStdDev { get; set; } = 2.0;
+    public int KeltnerPeriod { get; set; } = 20;
+    public double KeltnerAtrMultiplier { get; set; } = 1.5;
+    public int EmaTrendPeriod { get; set; } = 20;
+    public int EmaRunnerPeriod { get; set; } = 9;
+    public int VolumeSmaPeriod { get; set; } = 20;
+    public int AtrPeriod { get; set; } = 5;
+
+    public int MinConsecutiveSqueezeBars { get; set; } = 3;
+    public int SqueezeLookbackBars { get; set; } = 6;
+    public decimal LongCandleCloseMinRatio { get; set; } = 0.70m;
+    public decimal ShortCandleCloseMaxRatio { get; set; } = 0.30m;
+    public decimal MinRvol { get; set; } = 1.8m;
+    public decimal ExplosiveRvol { get; set; } = 2.2m;
+    public decimal OiAdditionDominanceRatio { get; set; } = 1.5m;
+    public int OiLookbackMinutes { get; set; } = 15;
+
+    public decimal LowVixThreshold { get; set; } = 11.0m;
+    public bool BlockTradesBelowLowVix { get; set; } = false;
+    public decimal HighVixThreshold { get; set; } = 24.0m;
+    public decimal HighVixStopWidenFactor { get; set; } = 1.25m;
+
+    public long MinOptionOpenInterest { get; set; } = 50_000;
+    public decimal MaxBidAskSpreadPct { get; set; } = 0.005m;
+}
+
+public sealed class TelegramOptions
+{
+    public const string SectionName = "Telegram";
+
+    public string BotToken { get; set; } = string.Empty;
+    public string SecretToken { get; set; } = string.Empty;
+    public long OwnerChatId { get; set; }
+    public string WebhookPath { get; set; } = "/api/telegram/webhook";
+}
+
+public sealed class AiOptions
+{
+    public const string SectionName = "Ai";
+
+    public bool Enabled { get; set; } = true;
+    public string Provider { get; set; } = "OpenAI";
+    public string ModelId { get; set; } = "gpt-4o-mini";
+    public string ApiKey { get; set; } = string.Empty;
+    public string? Endpoint { get; set; }
+    public int TimeoutSeconds { get; set; } = 5;
+}
+
+public sealed class InfrastructureOptions
+{
+    public const string SectionName = "Infrastructure";
+
+    public string PostgresConnectionString { get; set; } = string.Empty;
+    public string RedisConnectionString { get; set; } = "localhost:6379";
+    public bool AutoMigrateDatabase { get; set; } = true;
+    public int ProposalSweeperIntervalSeconds { get; set; } = 15;
+}

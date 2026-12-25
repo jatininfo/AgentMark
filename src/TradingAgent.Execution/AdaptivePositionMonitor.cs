@@ -1,0 +1,411 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using TradingAgent.Domain.Configuration;
+using TradingAgent.Domain.Enums;
+using TradingAgent.Domain.Interfaces;
+using TradingAgent.Domain.Models;
+using TradingAgent.Domain.Time;
+
+namespace TradingAgent.Execution;
+
+/// <summary>
+/// Manages open positions after fill: Dual Stop-Loss (Futures structural + Hard option SL),
+/// Adaptive Time Stop (15m/20m), Target 1 (50% + Breakeven), 9 EMA Runner Trail,
+/// 15:15 IST Hard Square-Off, symbol cooldown, and daily drawdown circuit breaker.
+/// </summary>
+public sealed class AdaptivePositionMonitor : IPositionMonitor
+{
+    private readonly IExecutionAdapter _executionAdapter;
+    private readonly IPositionRepository _positionRepository;
+    private readonly IOrderAuditRepository _auditRepository;
+    private readonly IRedisStateService _redis;
+    private readonly ITelegramHitlService _telegram;
+    private readonly RiskOptions _riskOptions;
+    private readonly DhanOptions _dhanOptions;
+    private readonly TradingOptions _tradingOptions;
+    private readonly IClock _clock;
+    private readonly ILogger<AdaptivePositionMonitor> _logger;
+
+    private readonly ConcurrentDictionary<Guid, PositionState> _positions = new();
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _positionLocks = new();
+
+    public IReadOnlyCollection<PositionState> OpenPositions => _positions.Values.Where(p => !p.IsClosed).ToList();
+
+    public AdaptivePositionMonitor(
+        IExecutionAdapter executionAdapter,
+        IPositionRepository positionRepository,
+        IOrderAuditRepository auditRepository,
+        IRedisStateService redis,
+        ITelegramHitlService telegram,
+        IOptions<RiskOptions> riskOptions,
+        IOptions<DhanOptions> dhanOptions,
+        IOptions<TradingOptions> tradingOptions,
+        IClock clock,
+        ILogger<AdaptivePositionMonitor> logger)
+    {
+        _executionAdapter = executionAdapter;
+        _positionRepository = positionRepository;
+        _auditRepository = auditRepository;
+        _redis = redis;
+        _telegram = telegram;
+        _riskOptions = riskOptions.Value;
+        _dhanOptions = dhanOptions.Value;
+        _tradingOptions = tradingOptions.Value;
+        _clock = clock;
+        _logger = logger;
+    }
+
+    public async Task RehydrateAsync(CancellationToken ct = default)
+    {
+        var open = await _positionRepository.GetOpenPositionsAsync(ct);
+        foreach (var pos in open)
+        {
+            _positions[pos.PositionId] = pos;
+        }
+        _logger.LogInformation("Rehydrated {Count} open positions from PostgreSQL", open.Count);
+    }
+
+    public async Task RegisterPositionAsync(PositionState position, CancellationToken ct = default)
+    {
+        var updated = position;
+
+        // Place broker-resident hard premium SL order immediately after entry fill.
+        var slOrderType = _dhanOptions.UseStopLossLimitOnOptions ? OrderType.StopLoss : OrderType.StopLossMarket;
+        var limitPrice = slOrderType == OrderType.StopLoss
+            ? Math.Max(0.05m, Math.Round(position.HardSlPrice * (1m - _dhanOptions.StopLossLimitBufferPct), 2))
+            : 0m;
+
+        var slRequest = new OrderRequest(
+            $"SL-{position.PositionId:N}"[..24],
+            position.OptionSecurityId,
+            position.TradingSymbol,
+            DhanExchangeSegment.NseFno,
+            OrderSide.Sell,
+            slOrderType,
+            position.RemainingQuantity,
+            limitPrice,
+            position.HardSlPrice);
+
+        var slResult = await _executionAdapter.PlaceOrderAsync(slRequest, ct);
+        await LogAuditAsync(position.ProposalId, slRequest, slResult, ct);
+
+        if (slResult.Succeeded && !string.IsNullOrWhiteSpace(slResult.BrokerOrderId))
+        {
+            updated = position with { BrokerHardSlOrderId = slResult.BrokerOrderId };
+        }
+
+        _positions[updated.PositionId] = updated;
+        await _positionRepository.UpsertAsync(updated, ct);
+    }
+
+    public async Task OnOptionTickAsync(Tick tick, CancellationToken ct = default)
+    {
+        var matching = _positions.Values
+            .Where(p => !p.IsClosed && p.OptionSecurityId == tick.SecurityId)
+            .ToList();
+
+        foreach (var pos in matching)
+        {
+            var gate = _positionLocks.GetOrAdd(pos.PositionId, _ => new SemaphoreSlim(1, 1));
+            if (!await gate.WaitAsync(0, ct)) continue;
+            try
+            {
+                if (!_positions.TryGetValue(pos.PositionId, out var current) || current.IsClosed) continue;
+
+                // 1. Check Hard Premium SL (backup for broker-resident SL and primary trigger in Paper mode).
+                if (tick.Ltp <= current.HardSlPrice)
+                {
+                    var reason = current.IsBreakevenMoved ? ExitReason.BreakevenStop : ExitReason.HardPremiumStopLoss;
+                    await CloseRemainingAsync(current, tick.Ltp, reason, ct);
+                    continue;
+                }
+
+                // 2. Check Target 1 (50% partial exit + move SL to breakeven).
+                if (!current.IsTarget1Hit && tick.Ltp >= current.Target1Price)
+                {
+                    await ExecuteTargetOneScalingAsync(current, tick.Ltp, ct);
+                    continue;
+                }
+
+                // 3. Check Adaptive Time Stop (15m/20m).
+                if (!current.IsTarget1Hit)
+                {
+                    var elapsed = _clock.UtcNow - current.OpenedAtUtc;
+                    if (elapsed >= TimeSpan.FromMinutes(current.TimeStopMinutes))
+                    {
+                        var returnPct = current.EntryPrice > 0m ? (tick.Ltp - current.EntryPrice) / current.EntryPrice : 0m;
+                        if (returnPct < current.TimeStopTargetPct)
+                        {
+                            _logger.LogInformation("Adaptive Time Stop triggered for {Symbol} after {Mins:0.0}m (return {Ret:+0.00;-0.00}% < {Req:+0.00}%)",
+                                current.TradingSymbol, elapsed.TotalMinutes, returnPct * 100m, current.TimeStopTargetPct * 100m);
+                            await CloseRemainingAsync(current, tick.Ltp, ExitReason.AdaptiveTimeStop, ct);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+    }
+
+    public async Task OnFuturesCandleCloseAsync(Candle closedCandle, decimal ema9, CancellationToken ct = default)
+    {
+        if (closedCandle.Timeframe != CandleTimeframe.FiveMinutes || !closedCandle.IsClosed) return;
+
+        var matching = _positions.Values
+            .Where(p => !p.IsClosed && p.FuturesSecurityId == closedCandle.SecurityId)
+            .ToList();
+
+        foreach (var pos in matching)
+        {
+            var gate = _positionLocks.GetOrAdd(pos.PositionId, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(ct);
+            try
+            {
+                if (!_positions.TryGetValue(pos.PositionId, out var current) || current.IsClosed) continue;
+
+                // Structural SL on Futures.
+                var structuralHit = current.Direction == TradeDirection.LongCE
+                    ? closedCandle.Close < current.StructuralSlFutures
+                    : closedCandle.Close > current.StructuralSlFutures;
+
+                if (structuralHit)
+                {
+                    var ltp = await _redis.GetLtpAsync(current.OptionSecurityId, ct) ?? current.EntryPrice;
+                    await CloseRemainingAsync(current, ltp, ExitReason.StructuralStopLoss, ct);
+                    continue;
+                }
+
+                // 9 EMA runner trail (only after T1 is hit).
+                if (current.IsTarget1Hit && ema9 > 0m)
+                {
+                    var trailHit = current.Direction == TradeDirection.LongCE
+                        ? closedCandle.Close < ema9
+                        : closedCandle.Close > ema9;
+
+                    if (trailHit)
+                    {
+                        var ltp = await _redis.GetLtpAsync(current.OptionSecurityId, ct) ?? current.EntryPrice;
+                        await CloseRemainingAsync(current, ltp, ExitReason.RunnerEmaTrail, ct);
+                    }
+                }
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+    }
+
+    public async Task OnOrderUpdateAsync(OrderUpdateEvent orderUpdate, CancellationToken ct = default)
+    {
+        var matching = _positions.Values
+            .FirstOrDefault(p => !p.IsClosed && p.BrokerHardSlOrderId == orderUpdate.BrokerOrderId);
+
+        if (matching is null) return;
+
+        if (orderUpdate.Status == BrokerOrderStatus.Traded)
+        {
+            var gate = _positionLocks.GetOrAdd(matching.PositionId, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(ct);
+            try
+            {
+                if (!_positions.TryGetValue(matching.PositionId, out var current) || current.IsClosed) return;
+                var reason = current.IsBreakevenMoved ? ExitReason.BreakevenStop : ExitReason.HardPremiumStopLoss;
+                await FinalizePositionClosedAsync(current, orderUpdate.AverageTradedPrice, reason, cancelBrokerSl: false, ct);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+    }
+
+    public async Task SquareOffAllAsync(ExitReason reason, CancellationToken ct = default)
+    {
+        var open = _positions.Values.Where(p => !p.IsClosed).ToList();
+        foreach (var pos in open)
+        {
+            var gate = _positionLocks.GetOrAdd(pos.PositionId, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(ct);
+            try
+            {
+                if (!_positions.TryGetValue(pos.PositionId, out var current) || current.IsClosed) continue;
+                var ltp = await _redis.GetLtpAsync(current.OptionSecurityId, ct) ?? current.EntryPrice;
+                await CloseRemainingAsync(current, ltp, reason, ct);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+    }
+
+    private async Task ExecuteTargetOneScalingAsync(PositionState current, decimal marketLtp, CancellationToken ct)
+    {
+        var lotCount = current.RemainingQuantity / Math.Max(1, current.LotSize);
+        if (lotCount <= 1)
+        {
+            // Single-lot position: close entire lot at T1 or move SL to breakeven if configured. Here we book T1 cleanly.
+            await CloseRemainingAsync(current, marketLtp, ExitReason.TargetOnePartial, ct);
+            return;
+        }
+
+        var exitLots = lotCount / 2;
+        var exitQty = exitLots * current.LotSize;
+        var remainingQty = current.RemainingQuantity - exitQty;
+
+        var t1Request = new OrderRequest(
+            $"T1-{current.PositionId:N}"[..24],
+            current.OptionSecurityId,
+            current.TradingSymbol,
+            DhanExchangeSegment.NseFno,
+            OrderSide.Sell,
+            OrderType.Market,
+            exitQty,
+            marketLtp);
+
+        var t1Result = await _executionAdapter.PlaceOrderAsync(t1Request, ct);
+        await LogAuditAsync(current.ProposalId, t1Request, t1Result, ct);
+
+        if (!t1Result.Succeeded)
+        {
+            _logger.LogError("T1 partial exit failed for {Symbol}: {Err}", current.TradingSymbol, t1Result.ErrorMessage);
+            return;
+        }
+
+        var fillPrice = t1Result.AverageFillPrice ?? marketLtp;
+        var partialPnl = (fillPrice - current.EntryPrice) * exitQty;
+
+        // Modify remaining broker-side SL order to Breakeven (FillPrice).
+        if (!string.IsNullOrWhiteSpace(current.BrokerHardSlOrderId))
+        {
+            var slOrderType = _dhanOptions.UseStopLossLimitOnOptions ? OrderType.StopLoss : OrderType.StopLossMarket;
+            var limitPrice = slOrderType == OrderType.StopLoss
+                ? Math.Max(0.05m, Math.Round(current.EntryPrice * (1m - _dhanOptions.StopLossLimitBufferPct), 2))
+                : 0m;
+            await _executionAdapter.ModifyOrderAsync(current.BrokerHardSlOrderId, slOrderType, remainingQty, limitPrice, current.EntryPrice, ct);
+        }
+
+        var updated = current with
+        {
+            RemainingQuantity = remainingQty,
+            HardSlPrice = current.EntryPrice,
+            IsTarget1Hit = true,
+            IsBreakevenMoved = true,
+            RealizedPnlInr = current.RealizedPnlInr + partialPnl
+        };
+
+        _positions[updated.PositionId] = updated;
+        await _positionRepository.UpsertAsync(updated, ct);
+        await _redis.AddDailyPnlAsync(IstTime.TodayIst(_clock.UtcNow), partialPnl, ct);
+
+        await _telegram.SendAlertAsync(
+            $"🎯 T1 HIT (50% Booked): {current.TradingSymbol}\nSold {exitQty} @ ₹{fillPrice:0.00} (P&L: ₹{partialPnl:+0.00;-0.00})\nRemaining {remainingQty} SL moved to Breakeven ₹{current.EntryPrice:0.00} + 9 EMA trail.",
+            ct);
+    }
+
+    private async Task CloseRemainingAsync(PositionState current, decimal referenceLtp, ExitReason reason, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(current.BrokerHardSlOrderId))
+        {
+            await _executionAdapter.CancelOrderAsync(current.BrokerHardSlOrderId, ct);
+        }
+
+        var exitRequest = new OrderRequest(
+            $"EX-{current.PositionId:N}"[..24],
+            current.OptionSecurityId,
+            current.TradingSymbol,
+            DhanExchangeSegment.NseFno,
+            OrderSide.Sell,
+            OrderType.Market,
+            current.RemainingQuantity,
+            referenceLtp);
+
+        var exitResult = await _executionAdapter.PlaceOrderAsync(exitRequest, ct);
+        await LogAuditAsync(current.ProposalId, exitRequest, exitResult, ct);
+
+        var fillPrice = exitResult.AverageFillPrice ?? referenceLtp;
+        await FinalizePositionClosedAsync(current, fillPrice, reason, cancelBrokerSl: false, ct);
+    }
+
+    private async Task FinalizePositionClosedAsync(PositionState current, decimal exitPrice, ExitReason reason, bool cancelBrokerSl, CancellationToken ct)
+    {
+        if (cancelBrokerSl && !string.IsNullOrWhiteSpace(current.BrokerHardSlOrderId))
+        {
+            await _executionAdapter.CancelOrderAsync(current.BrokerHardSlOrderId, ct);
+        }
+
+        var legPnl = (exitPrice - current.EntryPrice) * current.RemainingQuantity;
+        var totalPnl = current.RealizedPnlInr + legPnl;
+        var nowUtc = _clock.UtcNow;
+        var todayIst = IstTime.TodayIst(nowUtc);
+
+        var closed = current with
+        {
+            RemainingQuantity = 0,
+            IsClosed = true,
+            ExitPrice = exitPrice,
+            ExitReason = reason,
+            RealizedPnlInr = totalPnl,
+            ClosedAtUtc = nowUtc
+        };
+
+        _positions[closed.PositionId] = closed;
+        await _positionRepository.UpsertAsync(closed, ct);
+
+        var newDailyPnl = await _redis.AddDailyPnlAsync(todayIst, legPnl, ct);
+
+        // Track consecutive losses & 30m symbol cooldown on stopped-out trades.
+        if (totalPnl < 0m)
+        {
+            var losses = await _redis.IncrementConsecutiveLossesAsync(todayIst, ct);
+            if (reason is ExitReason.HardPremiumStopLoss or ExitReason.StructuralStopLoss or ExitReason.AdaptiveTimeStop)
+            {
+                await _redis.SetCooldownAsync(current.Underlying, TimeSpan.FromMinutes(_riskOptions.SymbolCooldownMinutes), ct);
+            }
+            if (losses >= _riskOptions.MaxConsecutiveLosses)
+            {
+                await _telegram.SendAlertAsync($"🛑 Daily lockout: {losses} consecutive losses reached. New signals halted for today.", ct);
+            }
+        }
+        else if (totalPnl > 0m)
+        {
+            await _redis.ResetConsecutiveLossesAsync(todayIst, ct);
+        }
+
+        // Daily drawdown circuit breaker (4.0% auto-/kill).
+        var maxLossInr = _riskOptions.CapitalInr * _riskOptions.MaxDailyDrawdownPct;
+        if (newDailyPnl <= -maxLossInr)
+        {
+            await _redis.SetSystemHaltedAsync(true, $"Daily drawdown {newDailyPnl:N2} breached -{maxLossInr:N2}", ct);
+            await _telegram.SendAlertAsync($"🚨 CIRCUIT BREAKER TRIGGERED: Daily P&L ₹{newDailyPnl:N2} breached -{maxLossInr:N2}. System halted!", ct);
+        }
+
+        await _telegram.SendAlertAsync(
+            $"📌 CLOSED [{reason}]: {current.TradingSymbol}\nExit: ₹{exitPrice:0.00} | Trade P&L: ₹{totalPnl:+0.00;-0.00} | Daily P&L: ₹{newDailyPnl:+0.00;-0.00}",
+            ct);
+    }
+
+    private Task LogAuditAsync(Guid proposalId, OrderRequest req, OrderResult result, CancellationToken ct) =>
+        _auditRepository.AddAsync(new OrderAuditRecord(
+            Guid.NewGuid(),
+            proposalId,
+            req.CorrelationId,
+            result.BrokerOrderId,
+            req.SecurityId,
+            req.TradingSymbol,
+            req.Side,
+            req.OrderType,
+            req.Quantity,
+            req.Price,
+            req.TriggerPrice,
+            result.AverageFillPrice,
+            result.Status,
+            _tradingOptions.ExecutionMode.ToString().ToUpperInvariant(),
+            result.ErrorMessage,
+            _clock.UtcNow), ct);
+}
