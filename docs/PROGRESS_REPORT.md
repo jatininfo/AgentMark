@@ -121,6 +121,7 @@
 | Docker & Env Config | `Dockerfile`, `docker-compose.yml` (PG16 + Redis7 + Host), `.env.example`, `PAPER` default | Completed | Ready to run via `docker compose up --build`. |
 | Local Kubernetes (Docker Desktop) | `k8s/` Kustomize manifests (Namespace, ConfigMap, Secret template, PG StatefulSet, Redis, TradingAgent w/ initContainer & probes), `deploy-local.ps1` / `.sh`, `docs/K8S_LOCAL_DEPLOYMENT.md` | Completed | Ready for local Docker Desktop K8s deployment in `PAPER` mode. |
 | Multi-Environment Setup & Runbook | `docs/ENVIRONMENT_SETUP.md` (credential setup, env var reference, local `.NET`, tests/backtest, Docker Compose, K8s, prod cloud VM, troubleshooting) | Completed | Linked from `README.md`. |
+| End-User Guide | `docs/USER_GUIDE.md` (daily IST workflow, Telegram cards, `/status` & `/kill`, risk limits, regimes, backtesting, paper-to-live checklist, FAQ) | Completed | Linked from `README.md`. |
 | Real 30–90d Backtest Validation | PF > 1.6, Win Rate ≥ 52%, Time-Stop Ratio < 40% | Pending | Requires active DhanHQ Data API token & Futures `securityId`. |
 | 10-Session Live `PAPER` Run | Live DhanHQ ticks + real Telegram approvals in `EXECUTION_MODE=PAPER` | Pending | Operational validation before enabling `LIVE`. |
 | Static-IP Cloud VM Deployment | Azure Central India / AWS Mumbai (`ap-south-1`), IP whitelisted on DhanHQ | Pending | Deployment & compliance step. |

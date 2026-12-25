@@ -6,7 +6,8 @@ ASP.NET Core modular monolith implementing the master specification in [complete
 
 | Document | Purpose |
 | :--- | :--- |
-| [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) | **Start here** — obtaining credentials, complete env var reference, running in **every environment** (local `.NET`, backtest, Docker Compose, K8s, production VM), and troubleshooting. |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | **How to use the app** — daily IST workflow, reading Telegram proposal cards, `/status` & `/kill`, risk limits, regimes, paper-to-live checklist, and FAQ. |
+| [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) | Obtaining credentials, complete env var reference, running in **every environment** (local `.NET`, backtest, Docker Compose, K8s, production VM), and troubleshooting. |
 | [docs/K8S_LOCAL_DEPLOYMENT.md](docs/K8S_LOCAL_DEPLOYMENT.md) | Dedicated **Docker Desktop Kubernetes** deployment guide & Telegram webhook tunneling. |
 | [docs/PROGRESS_REPORT.md](docs/PROGRESS_REPORT.md) | **Planned vs. Completed** implementation matrix against the master spec. |
 | [docs/complete-system-specification---dhanhq-c-option-buying-agent.md](docs/complete-system-specification---dhanhq-c-option-buying-agent.md) | Master technical & functional specification (v1.0). |
