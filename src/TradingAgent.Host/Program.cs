@@ -35,6 +35,17 @@ builder.Host.UseSerilog((ctx, cfg) =>
        .WriteTo.Console(new RenderedCompactJsonFormatter());
 });
 
+// In Development (VS / Rider / VS Code F5), automatically load repo-root .env without overriding explicit env vars
+// and without letting Docker-only hostnames (postgres/redis) override appsettings.Development.json.
+if (builder.Environment.IsDevelopment())
+{
+    var loadedEnv = DotEnvLoader.LoadFromRepositoryRoot(builder.Environment.ContentRootPath, skipDockerOnlyHosts: true);
+    if (loadedEnv is not null)
+    {
+        Console.WriteLine($"[Dev] Loaded .env from {loadedEnv} (explicit env vars take precedence).");
+    }
+}
+
 // Strongly-typed configuration bound from appsettings.json & environment variables.
 ApplyEnvOverrides(builder.Configuration);
 builder.Services.Configure<TradingOptions>(builder.Configuration.GetSection(TradingOptions.SectionName));

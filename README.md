@@ -48,13 +48,11 @@ See [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) for full credential s
    ```
 
 3. **Run Directly as Local `.NET` Process:**
-   ```bash
-   docker compose up -d postgres redis
-   EXECUTION_MODE=PAPER \
-     POSTGRES_CONNECTION_STRING="Host=localhost;Port=5432;Database=trading_agent;Username=trader;Password=trader_change_me" \
-     REDIS_CONNECTION_STRING="localhost:6379" \
-     dotnet run --project src/TradingAgent.Host --urls http://localhost:8080
+   ```powershell
+   .\run-local.ps1          # One-click: loads .env, starts Postgres/Redis, runs app
+   .\run-local.ps1 -Watch   # Same with hot reload
    ```
+   *(Or start `docker compose up -d postgres redis` and press **F5** in VS/Rider/VS Code — `Development` auto-loads `.env` and uses `appsettings.Development.json`.)*
 
 4. **Run with Docker Desktop Kubernetes (Local):**
    ```powershell

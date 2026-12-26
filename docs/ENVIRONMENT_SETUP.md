@@ -135,70 +135,58 @@ Additional strategy tuning knobs (`BollingerPeriod`, `MinRvol`, `LowVixThreshold
 
 ## 4. Environment 1 — Local `.NET` Process (Development)
 
-Best for debugging, stepping through code in VS / VS Code / Rider, and fast iteration with hot reload.
+Best for debugging, stepping through code in Visual Studio / Rider / VS Code, and fast iteration with hot reload.
 
-### Step 1: Start PostgreSQL & Redis
+> **Updated ports from `docker-compose.yml`:** PostgreSQL is on `localhost:5432` (password `trader`), Redis is on `localhost:16379`, and the containerized app is on `localhost:8081`.
+
+### Option A — One-Click PowerShell Launcher (Recommended on Windows)
+```powershell
+# Loads .env, auto-maps postgres/redis container hostnames -> localhost:5432 / 16379,
+# starts Postgres & Redis via Docker Compose, prints masked config, and runs TradingAgent.Host:
+.\run-local.ps1
+
+# Hot reload on code edits:
+.\run-local.ps1 -Watch
+
+# If Postgres & Redis are already running:
+.\run-local.ps1 -SkipInfra
+```
+
+### Option B — Press F5 in Visual Studio / Rider / VS Code (Zero Script!)
+In `Development` mode (set automatically by `launchSettings.json`), `TradingAgent.Host`:
+- Loads `.env` from the repository root automatically via `DotEnvLoader` (existing OS env vars always win).
+- Uses [appsettings.Development.json](../src/TradingAgent.Host/appsettings.Development.json) (`localhost:5432` password `trader` and `localhost:16379`), automatically skipping Docker-only hostnames (`Host=postgres;` / `redis:6379`) from `.env`.
+
+Just start the backing containers once and hit **F5**:
 ```bash
 docker compose up -d postgres redis
 ```
-*(Exposes PostgreSQL on `localhost:5432` with password `trader_change_me`, and Redis on `localhost:6379`.)*
 
-### Step 2: Set Environment Variables & Run
-
-> **Note:** [appsettings.json](../src/TradingAgent.Host/appsettings.json) defaults to Docker hostnames (`postgres`, `redis`), so always override them to `localhost` when running directly on your host machine.
-
-**Windows (PowerShell):**
-```powershell
-$env:EXECUTION_MODE = "PAPER"
-$env:POSTGRES_CONNECTION_STRING = "Host=localhost;Port=5432;Database=trading_agent;Username=trader;Password=trader_change_me"
-$env:REDIS_CONNECTION_STRING = "localhost:6379"
-
-# Optional — uncomment when testing DhanHQ / Telegram / AI:
-# $env:DHAN_CLIENT_ID = "your_client_id"
-# $env:DHAN_ACCESS_TOKEN = "your_daily_token"
-# $env:TELEGRAM_BOT_TOKEN = "your_bot_token"
-# $env:TELEGRAM_SECRET_TOKEN = "your_webhook_secret"
-# $env:TELEGRAM_OWNER_CHAT_ID = "123456789"
-# $env:OPENAI_OR_GEMINI_API_KEY = "your_llm_key"
-
-dotnet run --project src/TradingAgent.Host --urls http://localhost:8080
+### Option C — Manual Shell Commands (macOS / Linux / PowerShell)
+```bash
+docker compose up -d postgres redis
 ```
 
 **macOS / Linux (Bash):**
 ```bash
 export EXECUTION_MODE=PAPER
-export POSTGRES_CONNECTION_STRING="Host=localhost;Port=5432;Database=trading_agent;Username=trader;Password=trader_change_me"
-export REDIS_CONNECTION_STRING="localhost:6379"
-
-# Optional:
-# export DHAN_CLIENT_ID="your_client_id"
-# export DHAN_ACCESS_TOKEN="your_daily_token"
-# export TELEGRAM_BOT_TOKEN="your_bot_token"
-# export TELEGRAM_SECRET_TOKEN="your_webhook_secret"
-# export TELEGRAM_OWNER_CHAT_ID="123456789"
-# export OPENAI_OR_GEMINI_API_KEY="your_llm_key"
-
+export POSTGRES_CONNECTION_STRING="Host=localhost;Port=5432;Database=trading_agent;Username=trader;Password=trader"
+export REDIS_CONNECTION_STRING="localhost:16379"
 dotnet run --project src/TradingAgent.Host --urls http://localhost:8080
 ```
+*(Or use `dotnet watch run` for hot reload.)*
 
-For hot reload during development:
-```bash
-dotnet watch run --project src/TradingAgent.Host --urls http://localhost:8080
-```
-
-### Step 3: Verify
+### Verify
 ```bash
 curl http://localhost:8080/health
 curl http://localhost:8080/status
 ```
+*(If using `launchSettings.json` F5 ports, check `https://localhost:5188/health` or `http://localhost:5189/health`.)*
 
 ### Optional: Persisting Local Dev Secrets via `dotnet user-secrets`
-Instead of exporting env vars in every terminal:
 ```bash
 cd src/TradingAgent.Host
 dotnet user-secrets init
-dotnet user-secrets set "Infrastructure:PostgresConnectionString" "Host=localhost;Port=5432;Database=trading_agent;Username=trader;Password=trader_change_me"
-dotnet user-secrets set "Infrastructure:RedisConnectionString" "localhost:6379"
 dotnet user-secrets set "Dhan:ClientId" "your_client_id"
 dotnet user-secrets set "Dhan:AccessToken" "your_daily_token"
 ```
