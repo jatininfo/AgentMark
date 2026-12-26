@@ -543,7 +543,7 @@ public sealed class DhanRestClient : IDhanRestClient
             greeks);
     }
 
-    private static IReadOnlyList<Candle> ParseChartArrays(JsonElement root, string securityId, CandleTimeframe timeframe)
+    public static IReadOnlyList<Candle> ParseChartArrays(JsonElement root, string securityId, CandleTimeframe timeframe)
     {
         if (!root.TryGetProperty("timestamp", out var tsArr) || tsArr.ValueKind != JsonValueKind.Array)
         {
@@ -561,8 +561,10 @@ public sealed class DhanRestClient : IDhanRestClient
 
         for (var i = 0; i < count; i++)
         {
-            var epoch = tsArr[i].GetInt64();
-            var openTimeUtc = DateTimeOffset.FromUnixTimeSeconds(epoch).UtcDateTime;
+            if (!TryParseChartTimestamp(tsArr[i], out var openTimeUtc))
+            {
+                continue;
+            }
             var open = openArr[i].GetDecimal();
             var high = highArr[i].GetDecimal();
             var low = lowArr[i].GetDecimal();
@@ -575,6 +577,63 @@ public sealed class DhanRestClient : IDhanRestClient
         }
 
         return candles;
+    }
+
+    private static bool TryParseChartTimestamp(JsonElement value, out DateTime openTimeUtc)
+    {
+        openTimeUtc = default;
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString();
+            if (string.IsNullOrWhiteSpace(text)) return false;
+
+            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedEpoch))
+            {
+                return TryConvertEpoch(parsedEpoch, out openTimeUtc);
+            }
+
+            var hasExplicitOffset = text.EndsWith('Z')
+                || text.EndsWith('z')
+                || System.Text.RegularExpressions.Regex.IsMatch(text, @"[+-]\d{2}:?\d{2}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            if (hasExplicitOffset && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDateTime))
+            {
+                openTimeUtc = parsedDateTime.UtcDateTime;
+                return true;
+            }
+
+            if (DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var localDateTime))
+            {
+                openTimeUtc = localDateTime.Kind == DateTimeKind.Utc
+                    ? localDateTime
+                    : IstTime.ToUtc(DateTime.SpecifyKind(localDateTime, DateTimeKind.Unspecified));
+                return true;
+            }
+
+            return false;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var epoch))
+        {
+            return TryConvertEpoch(epoch, out openTimeUtc);
+        }
+
+        return false;
+    }
+
+    private static bool TryConvertEpoch(long epoch, out DateTime openTimeUtc)
+    {
+        try
+        {
+            var seconds = epoch >= 100_000_000_000L || epoch <= -100_000_000_000L ? epoch / 1000 : epoch;
+            openTimeUtc = DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime;
+            return true;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            openTimeUtc = default;
+            return false;
+        }
     }
 
     public static string MapOrderType(OrderType type) => type switch

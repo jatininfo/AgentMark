@@ -6,9 +6,9 @@ services:
     environment:
       POSTGRES_DB: trading_agent
       POSTGRES_USER: trader
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trader_change_me}
+      POSTGRES_PASSWORD: trader
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +23,7 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:16379:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -44,14 +44,15 @@ services:
       redis:
         condition: service_healthy
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       EXECUTION_MODE: ${EXECUTION_MODE:-PAPER}
-      POSTGRES_CONNECTION_STRING: Host=postgres;Database=trading_agent;Username=trader;Password=${POSTGRES_PASSWORD:-trader_change_me}
+      POSTGRES_CONNECTION_STRING: Host=postgres;Database=trading_agent;Username=trader;Password=trader
       REDIS_CONNECTION_STRING: redis:6379
       TZ: Asia/Kolkata
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8081:8080"
 
 volumes:
   pgdata:

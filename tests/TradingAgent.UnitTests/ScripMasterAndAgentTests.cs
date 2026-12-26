@@ -81,6 +81,31 @@ public sealed class ScripMasterAndAgentTests
     }
 
     [Fact]
+    public void DhanRestClient_ParsesChartTimestampsAsEpochSecondsMillisecondsAndIst()
+    {
+        var json = """
+            {
+              "timestamp": [1735689600, "1735689660", 1735689720000, "2025-01-01T05:33:00+05:30", "2025-01-01 05:34:00", "invalid"],
+              "open": [1, 2, 3, 4, 5, 6],
+              "high": [2, 3, 4, 5, 6, 7],
+              "low": [0, 1, 2, 3, 4, 5],
+              "close": [1, 2, 3, 4, 5, 6],
+              "volume": [10, 20, 30, 40, 50, 60]
+            }
+            """;
+
+        using var doc = JsonDocument.Parse(json);
+        var candles = DhanRestClient.ParseChartArrays(doc.RootElement, "13", CandleTimeframe.OneMinute);
+
+        Assert.Equal(5, candles.Count);
+        Assert.Equal(DateTime.SpecifyKind(new DateTime(2025, 1, 1, 0, 0, 0), DateTimeKind.Utc), candles[0].OpenTimeUtc);
+        Assert.Equal(DateTime.SpecifyKind(new DateTime(2025, 1, 1, 0, 1, 0), DateTimeKind.Utc), candles[1].OpenTimeUtc);
+        Assert.Equal(DateTime.SpecifyKind(new DateTime(2025, 1, 1, 0, 2, 0), DateTimeKind.Utc), candles[2].OpenTimeUtc);
+        Assert.Equal(DateTime.SpecifyKind(new DateTime(2025, 1, 1, 0, 3, 0), DateTimeKind.Utc), candles[3].OpenTimeUtc);
+        Assert.Equal(DateTime.SpecifyKind(new DateTime(2025, 1, 1, 0, 4, 0), DateTimeKind.Utc), candles[4].OpenTimeUtc);
+    }
+
+    [Fact]
     public void DhanOrderUpdateWorker_ParsesFillNotification()
     {
         var json = """
