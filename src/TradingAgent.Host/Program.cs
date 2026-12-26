@@ -177,12 +177,16 @@ builder.Services.AddSingleton<INewsContextProvider, NullNewsContextProvider>();
 builder.Services.AddSingleton<IAiEnrichmentAgent, SemanticKernelEnrichmentAgent>();
 
 // Telegram HITL & background sweeper.
-builder.Services.AddSingleton<ITelegramHitlService, TelegramHitlService>();
+builder.Services.AddSingleton<TelegramHitlService>();
+builder.Services.AddSingleton<ITelegramHitlService>(sp => sp.GetRequiredService<TelegramHitlService>());
+builder.Services.AddSingleton<ITelegramHealthCheck>(sp => sp.GetRequiredService<TelegramHitlService>());
 builder.Services.AddHostedService<ProposalExpirySweeper>();
 
-// Host orchestration workers.
+// Host health & orchestration workers.
+builder.Services.AddSingleton<DependencyHealthService>();
 builder.Services.AddHostedService<StrategyExecutionWorker>();
 builder.Services.AddHostedService<MarketScheduleWorker>();
+builder.Services.AddHostedService<StartupNotificationWorker>();
 
 var app = builder.Build();
 
@@ -212,7 +216,26 @@ if (infraOpt.AutoMigrateDatabase)
     }
 }
 
-app.MapGet("/health", () => Results.Ok(new { status = "healthy", utc = DateTime.UtcNow }));
+app.MapGet("/health", async (DependencyHealthService healthService, bool? refresh, CancellationToken ct) =>
+{
+    var report = await healthService.CheckAllAsync(bypassCache: refresh == true, ct);
+    var statusCode = report.Status == DependencyHealthService.Unhealthy
+        ? StatusCodes.Status503ServiceUnavailable
+        : StatusCodes.Status200OK;
+    return Results.Json(report, statusCode: statusCode);
+});
+
+app.MapGet("/health/live", (IClock clock) =>
+    Results.Ok(new { status = DependencyHealthService.Healthy, utc = clock.UtcNow }));
+
+app.MapGet("/health/ready", async (DependencyHealthService healthService, CancellationToken ct) =>
+{
+    var report = await healthService.CheckReadinessAsync(ct);
+    var statusCode = report.Status == DependencyHealthService.Unhealthy
+        ? StatusCodes.Status503ServiceUnavailable
+        : StatusCodes.Status200OK;
+    return Results.Json(report, statusCode: statusCode);
+});
 
 app.MapGet("/status", async (
     IOptions<TradingOptions> tradingOpt,
@@ -265,7 +288,8 @@ app.MapPost(telegramWebhookPath, async (
     IOptions<TelegramOptions> tgOpt,
     IProposalOrchestrator orchestrator,
     IKillSwitchService killSwitch,
-    ITelegramHitlService telegram,
+    TelegramHitlService telegramService,
+    DependencyHealthService healthService,
     IMarketFeedStatus feedStatus,
     IPositionMonitor monitor,
     IRedisStateService redis,
@@ -284,11 +308,49 @@ app.MapPost(telegramWebhookPath, async (
         }
     }
 
+    async Task SendStatusAsync()
+    {
+        var today = IstTime.TodayIst(clock.UtcNow);
+        var (halted, haltReason) = await redis.GetSystemHaltedAsync(ct);
+        var pnl = await redis.GetDailyPnlAsync(today, ct);
+        var losses = await redis.GetConsecutiveLossesAsync(today, ct);
+
+        await telegramService.SendAlertAsync(
+            $"📊 STATUS ({tradingOpt.Value.ExecutionMode})\n" +
+            $"Halted: {halted} {(haltReason is null ? "" : $"({haltReason})")}\n" +
+            $"Feed: Market={(feedStatus.IsMarketFeedConnected ? "UP" : "DOWN")} | Orders={(feedStatus.IsOrderFeedConnected ? "UP" : "DOWN")}\n" +
+            $"Open Positions: {monitor.OpenPositions.Count}\n" +
+            $"Daily P&L: ₹{pnl:+0.00;-0.00;0.00} | Consecutive Losses: {losses}\n" +
+            $"VIX: {vix.CurrentVix:0.00} (5D: {vix.Vix5DaySlope:+0.00;-0.00;0.00}, {vix.RegimeLabel})",
+            ct);
+    }
+
     if (update.CallbackQuery is { } callback)
     {
         if (callback.From.Id != tgOpt.Value.OwnerChatId)
         {
             // Drop unauthorized traffic silently per spec §8.1.
+            return Results.Ok();
+        }
+
+        if (string.Equals(callback.Data, "HEALTH:REFRESH", StringComparison.OrdinalIgnoreCase))
+        {
+            var report = await healthService.CheckAllAsync(bypassCache: true, ct);
+            var text = DependencyHealthService.FormatTelegramReport(report, isStartup: false);
+            if (callback.Message is not null)
+            {
+                await telegramService.UpdateHealthReportAsync(callback.Message.MessageId, text, ct);
+            }
+            else
+            {
+                await telegramService.SendHealthReportAsync(text, ct);
+            }
+            return Results.Ok();
+        }
+
+        if (string.Equals(callback.Data, "SYSTEM:STATUS", StringComparison.OrdinalIgnoreCase))
+        {
+            await SendStatusAsync();
             return Results.Ok();
         }
 
@@ -314,26 +376,20 @@ app.MapPost(telegramWebhookPath, async (
 
     if (update.Message is { Text: not null } msg && msg.Chat.Id == tgOpt.Value.OwnerChatId)
     {
-        var cmd = msg.Text.Trim().Split(' ', 2)[0].ToLowerInvariant();
+        var cmd = msg.Text.Trim().Split(' ', 2)[0].Split('@', 2)[0].ToLowerInvariant();
         if (cmd == "/kill")
         {
             await killSwitch.ExecuteKillSwitchAsync("Telegram /kill command", ct);
         }
         else if (cmd == "/status")
         {
-            var today = IstTime.TodayIst(clock.UtcNow);
-            var (halted, haltReason) = await redis.GetSystemHaltedAsync(ct);
-            var pnl = await redis.GetDailyPnlAsync(today, ct);
-            var losses = await redis.GetConsecutiveLossesAsync(today, ct);
-
-            await telegram.SendAlertAsync(
-                $"📊 STATUS ({tradingOpt.Value.ExecutionMode})\n" +
-                $"Halted: {halted} {(haltReason is null ? "" : $"({haltReason})")}\n" +
-                $"Feed: Market={(feedStatus.IsMarketFeedConnected ? "UP" : "DOWN")} | Orders={(feedStatus.IsOrderFeedConnected ? "UP" : "DOWN")}\n" +
-                $"Open Positions: {monitor.OpenPositions.Count}\n" +
-                $"Daily P&L: ₹{pnl:+0.00;-0.00;0.00} | Consecutive Losses: {losses}\n" +
-                $"VIX: {vix.CurrentVix:0.00} (5D: {vix.Vix5DaySlope:+0.00;-0.00;0.00}, {vix.RegimeLabel})",
-                ct);
+            await SendStatusAsync();
+        }
+        else if (cmd == "/health")
+        {
+            var report = await healthService.CheckAllAsync(bypassCache: true, ct);
+            var text = DependencyHealthService.FormatTelegramReport(report, isStartup: false);
+            await telegramService.SendHealthReportAsync(text, ct);
         }
     }
 

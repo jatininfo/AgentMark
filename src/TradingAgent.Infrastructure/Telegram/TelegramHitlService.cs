@@ -10,7 +10,7 @@ using TradingAgent.Domain.Models;
 
 namespace TradingAgent.Infrastructure.Telegram;
 
-public sealed class TelegramHitlService : ITelegramHitlService
+public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthCheck
 {
     private readonly TelegramOptions _options;
     private readonly ITelegramBotClient? _botClient;
@@ -24,6 +24,26 @@ public sealed class TelegramHitlService : ITelegramHitlService
         if (!string.IsNullOrWhiteSpace(_options.BotToken))
         {
             _botClient = new TelegramBotClient(_options.BotToken);
+        }
+    }
+
+    public async Task<(bool Configured, bool Healthy, string Detail)> CheckHealthAsync(CancellationToken ct = default)
+    {
+        if (_botClient is null)
+        {
+            return (false, true, "TELEGRAM_BOT_TOKEN not configured (console fallback mode)");
+        }
+
+        try
+        {
+            var me = await _botClient.GetMe(ct);
+            var ownerNote = _options.OwnerChatId == 0 ? " (warning: TELEGRAM_OWNER_CHAT_ID is 0)" : string.Empty;
+            return (true, true, $"Connected as @{me.Username}{ownerNote}");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Telegram getMe health probe failed");
+            return (true, false, ex.Message);
         }
     }
 
@@ -73,6 +93,80 @@ public sealed class TelegramHitlService : ITelegramHitlService
             _logger.LogError(ex, "Failed to send Telegram alert");
         }
     }
+
+    public async Task RegisterCommandsAsync(CancellationToken ct = default)
+    {
+        if (_botClient is null) return;
+
+        try
+        {
+            await _botClient.SetMyCommands(
+            [
+                new global::Telegram.Bot.Types.BotCommand { Command = "health", Description = "Check system & all dependency health" },
+                new global::Telegram.Bot.Types.BotCommand { Command = "status", Description = "Show mode, feeds, positions, P&L & VIX" },
+                new global::Telegram.Bot.Types.BotCommand { Command = "kill", Description = "Emergency halt, cancel orders & square off" }
+            ], cancellationToken: ct);
+            _logger.LogInformation("Registered Telegram bot commands: /health, /status, /kill");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to register Telegram bot commands");
+        }
+    }
+
+    public async Task SendHealthReportAsync(string reportText, CancellationToken ct = default)
+    {
+        if (_botClient is null || _options.OwnerChatId == 0)
+        {
+            _logger.LogInformation("Telegram health report (console fallback):\n{Report}", reportText);
+            return;
+        }
+
+        try
+        {
+            await _botClient.SendMessage(
+                chatId: _options.OwnerChatId,
+                text: reportText,
+                replyMarkup: BuildHealthKeyboard(),
+                cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send Telegram health report");
+        }
+    }
+
+    public async Task UpdateHealthReportAsync(long messageId, string reportText, CancellationToken ct = default)
+    {
+        if (_botClient is null || _options.OwnerChatId == 0)
+        {
+            _logger.LogInformation("Telegram health report #{MsgId} update:\n{Report}", messageId, reportText);
+            return;
+        }
+
+        try
+        {
+            await _botClient.EditMessageText(
+                chatId: _options.OwnerChatId,
+                messageId: (int)messageId,
+                text: reportText,
+                replyMarkup: BuildHealthKeyboard(),
+                cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not edit Telegram health message #{MessageId}; sending new message", messageId);
+            await SendHealthReportAsync(reportText, ct);
+        }
+    }
+
+    private static InlineKeyboardMarkup BuildHealthKeyboard() => new(
+    [
+        [
+            InlineKeyboardButton.WithCallbackData("Refresh Health", "HEALTH:REFRESH"),
+            InlineKeyboardButton.WithCallbackData("Status", "SYSTEM:STATUS")
+        ]
+    ]);
 
     public async Task UpdateProposalMessageAsync(long messageId, string statusText, CancellationToken ct = default)
     {

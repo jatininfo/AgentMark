@@ -341,7 +341,9 @@ Only after passing backtest benchmarks and 10 consecutive clean `PAPER` sessions
 
 | Endpoint / Command | Method / Source | Purpose |
 | :--- | :--- | :--- |
-| `/health` | `GET` | Liveness/readiness health check (`{ "status": "healthy", "utc": ... }`). |
+| `/health` | `GET` | Full dependency health report (`postgres`, `redis`, `dhanRest`, `dhanMarketFeed`, `dhanOrderFeed`, `dhanScripMaster`, `telegram`, `ai`). Returns `200` (`healthy`/`degraded`) or `503` (`unhealthy` if Postgres or Redis is down). Pass `?refresh=true` to bypass the 30s external probe cache. |
+| `/health/live` | `GET` | Lightweight process-only liveness probe (used by Kubernetes `livenessProbe`). |
+| `/health/ready` | `GET` | Critical dependency readiness probe (`postgres` + `redis`; `200` or `503`, used by Kubernetes `readinessProbe`). |
 | `/status` | `GET` | JSON snapshot of execution mode, halt state, feed connectivity, open positions, daily P&L, VIX regime. |
 | `/kill` | `POST` | Emergency kill switch: sets `system:halted=true`, cancels pending live orders, squares off open positions. |
 | `/resume` | `POST` | Clears `system:halted=false` in Redis. |

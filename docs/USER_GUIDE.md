@@ -112,15 +112,20 @@ AI Context (Score: 8/10):
 ## 5. Emergency Controls & Commands
 
 ### Telegram Commands (Owner Chat Only)
+> On every service startup, AgentMark automatically sends a **full dependency health notification** to your Telegram chat with one-tap **`Refresh Health`** and **`Status`** buttons, and registers `/health`, `/status`, and `/kill` in Telegram's command menu.
+
 | Command | Action |
 | :--- | :--- |
+| **`/health`** | Runs a fresh check on **all 8 dependencies** (PostgreSQL, Redis, DhanHQ REST, Market Feed WS, Order Feed WS, Scrip Master, Telegram Bot API, AI config) with latencies and disconnect reasons. Includes inline **`Refresh Health`** and **`Status`** buttons. |
 | **`/status`** | Replies with execution mode (`PAPER`/`LIVE`), halted state, WebSocket feed status (`Market`/`Orders`), open positions, daily P&L, consecutive losses, and India VIX regime. |
 | **`/kill`** | **Emergency kill switch:** immediately halts new trading (`system:halted=true`), cancels all pending orders (in `LIVE` mode), and squares off all open positions at market. |
 
 ### HTTP Endpoints (Local / Internal)
 | Endpoint | Purpose |
 | :--- | :--- |
-| `GET http://localhost:8080/health` | Quick health check (`healthy` + UTC timestamp). |
+| `GET http://localhost:8080/health` | Full JSON health report for all dependencies (`?refresh=true` bypasses 30s external cache). |
+| `GET http://localhost:8080/health/live` | Fast process-only liveness check. |
+| `GET http://localhost:8080/health/ready` | Critical dependencies check (`postgres` + `redis`). |
 | `GET http://localhost:8080/status` | Same live system snapshot as Telegram `/status`, in JSON. |
 | `POST http://localhost:8080/kill` | Triggers the emergency kill switch over HTTP. |
 | `POST http://localhost:8080/resume` | Clears the halt flag (`system:halted=false`) after you've investigated a `/kill` or circuit breaker. |

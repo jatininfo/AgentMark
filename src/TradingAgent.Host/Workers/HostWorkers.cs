@@ -300,3 +300,46 @@ public sealed class MarketScheduleWorker : BackgroundService
         _oiStore.RecordSnapshot(snapshot);
     }
 }
+
+/// <summary>
+/// Registers Telegram bot menu commands (/health, /status, /kill) and sends a startup health notification
+/// summarizing all dependency connections once background workers have had a brief moment to initialize.
+/// </summary>
+public sealed class StartupNotificationWorker : BackgroundService
+{
+    private readonly TradingAgent.Host.Services.DependencyHealthService _healthService;
+    private readonly TradingAgent.Infrastructure.Telegram.TelegramHitlService _telegram;
+    private readonly ILogger<StartupNotificationWorker> _logger;
+
+    public StartupNotificationWorker(
+        TradingAgent.Host.Services.DependencyHealthService healthService,
+        TradingAgent.Infrastructure.Telegram.TelegramHitlService telegram,
+        ILogger<StartupNotificationWorker> logger)
+    {
+        _healthService = healthService;
+        _telegram = telegram;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            // Give DB/Redis/WebSocket workers and initial Scrip Master sync a moment to connect.
+            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+
+            await _telegram.RegisterCommandsAsync(stoppingToken);
+            var report = await _healthService.CheckAllAsync(bypassCache: true, stoppingToken);
+            var message = TradingAgent.Host.Services.DependencyHealthService.FormatTelegramReport(report, isStartup: true);
+            await _telegram.SendHealthReportAsync(message, stoppingToken);
+            _logger.LogInformation("Startup health notification sent (overall={Status})", report.Status);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to send startup Telegram health notification");
+        }
+    }
+}

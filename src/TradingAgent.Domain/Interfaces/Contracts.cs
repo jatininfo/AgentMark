@@ -38,6 +38,12 @@ public interface IMarketFeedStatus
     bool IsMarketFeedConnected { get; }
     bool IsOrderFeedConnected { get; }
     DateTime? LastMarketTickAtUtc { get; }
+    short? LastMarketDisconnectCode => null;
+}
+
+public interface ITelegramHealthCheck
+{
+    Task<(bool Configured, bool Healthy, string Detail)> CheckHealthAsync(CancellationToken ct = default);
 }
 
 public interface IMarketFeedSubscriptionManager

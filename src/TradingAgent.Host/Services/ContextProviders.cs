@@ -20,6 +20,7 @@ public sealed class MarketFeedStatusAdapter : IMarketFeedStatus
     public bool IsMarketFeedConnected => _marketWorker.IsConnected;
     public bool IsOrderFeedConnected => _orderWorker.IsConnected;
     public DateTime? LastMarketTickAtUtc => _marketWorker.LastTickAtUtc;
+    public short? LastMarketDisconnectCode => _marketWorker.LastDisconnectCode;
 }
 
 public sealed class PortfolioContextProvider : IPortfolioContextProvider
