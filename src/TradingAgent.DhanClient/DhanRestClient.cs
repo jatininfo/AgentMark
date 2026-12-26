@@ -61,7 +61,8 @@ public sealed class DhanRestClient : IDhanRestClient
             using var resp = await _readClient.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode)
             {
-                _logger.LogError("Dhan profile check failed with HTTP {Status}", (int)resp.StatusCode);
+                var errBody = await ReadErrorBodySafeAsync(resp, ct);
+                _logger.LogError("Dhan profile check failed with HTTP {Status}: {Body}", (int)resp.StatusCode, errBody);
                 return false;
             }
             return true;
@@ -80,7 +81,7 @@ public sealed class DhanRestClient : IDhanRestClient
 
         using var req = CreateRequest(HttpMethod.Get, "/fundlimit");
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "GET /fundlimit", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         var root = doc.RootElement;
@@ -99,7 +100,7 @@ public sealed class DhanRestClient : IDhanRestClient
 
         using var req = CreateRequest(HttpMethod.Get, "/positions");
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "GET /positions", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
@@ -132,7 +133,7 @@ public sealed class DhanRestClient : IDhanRestClient
         });
 
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "POST /optionchain/expirylist", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
@@ -170,7 +171,7 @@ public sealed class DhanRestClient : IDhanRestClient
         });
 
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "POST /optionchain", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         return ParseOptionChainJson(doc.RootElement, underlyingSymbol, underlyingScrip.ToString(CultureInfo.InvariantCulture), underlyingSeg, expiryDate, _clock.UtcNow);
@@ -219,6 +220,33 @@ public sealed class DhanRestClient : IDhanRestClient
             strikes);
     }
 
+    public static object BuildIntradayChartPayload(
+        string securityId,
+        string exchangeSegment,
+        string instrument,
+        int intervalMinutes,
+        DateTime fromUtc,
+        DateTime toUtc)
+    {
+        var fromDate = IstTime.TodayIst(fromUtc).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        // DhanHQ v2 treats toDate as non-inclusive for date ranges; add 1 day so the current session is included.
+        var toDateIst = IstTime.TodayIst(toUtc);
+        var fromDateIst = IstTime.TodayIst(fromUtc);
+        var inclusiveEnd = toDateIst <= fromDateIst ? fromDateIst.AddDays(1) : toDateIst.AddDays(1);
+        var toDate = inclusiveEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        return new
+        {
+            securityId,
+            exchangeSegment,
+            instrument,
+            interval = intervalMinutes.ToString(CultureInfo.InvariantCulture),
+            oi = "false",
+            fromDate,
+            toDate
+        };
+    }
+
     public async Task<IReadOnlyList<Candle>> GetIntradayHistoricalAsync(
         string securityId,
         string exchangeSegment,
@@ -231,22 +259,11 @@ public sealed class DhanRestClient : IDhanRestClient
         using var lease = await _rateLimiters.DataLimiter.AcquireAsync(1, ct);
         if (!lease.IsAcquired) throw new InvalidOperationException("Dhan data rate limit exceeded for intraday charts.");
 
-        var fromIst = IstTime.ToIst(fromUtc).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-        var toIst = IstTime.ToIst(toUtc).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-
-        using var req = CreateRequest(HttpMethod.Post, "/charts/intraday", new
-        {
-            securityId,
-            exchangeSegment,
-            instrument,
-            interval = intervalMinutes.ToString(CultureInfo.InvariantCulture),
-            oi = false,
-            fromDate = fromIst,
-            toDate = toIst
-        });
+        var payload = BuildIntradayChartPayload(securityId, exchangeSegment, instrument, intervalMinutes, fromUtc, toUtc);
+        using var req = CreateRequest(HttpMethod.Post, "/charts/intraday", payload);
 
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "POST /charts/intraday", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         var tf = intervalMinutes == 1 ? CandleTimeframe.OneMinute : CandleTimeframe.FiveMinutes;
@@ -277,7 +294,7 @@ public sealed class DhanRestClient : IDhanRestClient
         });
 
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "POST /charts/historical", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         return ParseChartArrays(doc.RootElement, securityId, CandleTimeframe.Daily);
@@ -315,7 +332,7 @@ public sealed class DhanRestClient : IDhanRestClient
         });
 
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "POST /charts/rollingoption", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         var legKey = optionType == OptionType.Call ? "ce" : "pe";
@@ -435,7 +452,8 @@ public sealed class DhanRestClient : IDhanRestClient
         using var resp = await _orderClient.SendAsync(req, ct);
         if (!resp.IsSuccessStatusCode)
         {
-            _logger.LogWarning("Dhan CancelOrder returned HTTP {Status} for {OrderId}", (int)resp.StatusCode, brokerOrderId);
+            var errBody = await ReadErrorBodySafeAsync(resp, ct);
+            _logger.LogWarning("Dhan CancelOrder returned HTTP {Status} for {OrderId}: {Body}", (int)resp.StatusCode, brokerOrderId, errBody);
             return false;
         }
         return true;
@@ -449,7 +467,13 @@ public sealed class DhanRestClient : IDhanRestClient
         using var req = CreateRequest(HttpMethod.Get, $"/orders/external/{Uri.EscapeDataString(correlationId)}");
         using var resp = await _readClient.SendAsync(req, ct);
         if (resp.StatusCode == HttpStatusCode.NotFound) return null;
-        if (!resp.IsSuccessStatusCode) return null;
+        if (!resp.IsSuccessStatusCode)
+        {
+            var errBody = await ReadErrorBodySafeAsync(resp, ct);
+            _logger.LogWarning("Dhan GetOrderByCorrelationId failed HTTP {Status} for {CorrelationId}: {Body}",
+                (int)resp.StatusCode, correlationId, errBody);
+            return null;
+        }
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         var root = doc.RootElement;
@@ -476,7 +500,7 @@ public sealed class DhanRestClient : IDhanRestClient
 
         using var req = CreateRequest(HttpMethod.Get, "/orders");
         using var resp = await _readClient.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
+        await EnsureDhanSuccessAsync(resp, "GET /orders", ct);
 
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
@@ -497,6 +521,33 @@ public sealed class DhanRestClient : IDhanRestClient
                 _clock.UtcNow));
         }
         return list;
+    }
+
+    private async Task EnsureDhanSuccessAsync(HttpResponseMessage resp, string operation, CancellationToken ct)
+    {
+        if (resp.IsSuccessStatusCode) return;
+
+        var errBody = await ReadErrorBodySafeAsync(resp, ct);
+        _logger.LogError("Dhan {Operation} failed with HTTP {Status}: {Body}", operation, (int)resp.StatusCode, errBody);
+        throw new HttpRequestException(
+            $"Dhan {operation} failed with HTTP {(int)resp.StatusCode} ({resp.ReasonPhrase}): {errBody}",
+            inner: null,
+            statusCode: resp.StatusCode);
+    }
+
+    private static async Task<string> ReadErrorBodySafeAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        try
+        {
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (string.IsNullOrWhiteSpace(body)) return "<empty body>";
+            body = body.ReplaceLineEndings(" ").Trim();
+            return body.Length > 500 ? body[..500] + "..." : body;
+        }
+        catch (Exception ex)
+        {
+            return $"<unreadable error body: {ex.Message}>";
+        }
     }
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string relativePath, object? body = null)

@@ -69,6 +69,8 @@ public sealed class StrategyExecutionWorker : BackgroundService
 /// </summary>
 public sealed class MarketScheduleWorker : BackgroundService
 {
+    private static readonly int[] WarmupRetrySeconds = [30, 60, 120, 300];
+
     private readonly IDhanScripMasterService _scripMaster;
     private readonly IDhanRestClient _dhanRestClient;
     private readonly IMarketFeedSubscriptionManager _subscriptions;
@@ -82,6 +84,9 @@ public sealed class MarketScheduleWorker : BackgroundService
     private readonly IClock _clock;
     private readonly ILogger<MarketScheduleWorker> _logger;
 
+    private bool _initialWarmupCompleted;
+    private int _warmupRetryAttempt;
+    private DateTime _nextWarmupRetryUtc = DateTime.MinValue;
     private DateOnly? _lastScripSyncDate;
     private DateOnly? _lastTokenCheckDate;
     private DateOnly? _lastSquareOffDate;
@@ -127,11 +132,6 @@ public sealed class MarketScheduleWorker : BackgroundService
             _logger.LogWarning(ex, "Position rehydration failed on startup (DB may still be initializing)");
         }
 
-        if (!string.IsNullOrWhiteSpace(_dhanOptions.AccessToken))
-        {
-            await RunScripMasterAndWarmupAsync(IstTime.TodayIst(_clock.UtcNow), stoppingToken);
-        }
-
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -140,14 +140,38 @@ public sealed class MarketScheduleWorker : BackgroundService
                 var todayIst = IstTime.TodayIst(nowUtc);
                 var timeIst = IstTime.TimeOfDayIst(nowUtc);
                 var isTradingDay = IstTime.ToIst(nowUtc).DayOfWeek is not DayOfWeek.Saturday and not DayOfWeek.Sunday;
+                var hasToken = !string.IsNullOrWhiteSpace(_dhanOptions.AccessToken);
 
-                if (isTradingDay && !string.IsNullOrWhiteSpace(_dhanOptions.AccessToken))
+                // Retry initial Scrip Master sync + subscriptions until it succeeds (even on off-hours/weekends).
+                if (hasToken && !_initialWarmupCompleted && nowUtc >= _nextWarmupRetryUtc)
+                {
+                    var ok = await RunScripMasterAndWarmupAsync(todayIst, stoppingToken);
+                    if (ok)
+                    {
+                        _initialWarmupCompleted = true;
+                        _warmupRetryAttempt = 0;
+                        _lastScripSyncDate = todayIst;
+                    }
+                    else
+                    {
+                        var delaySec = WarmupRetrySeconds[Math.Min(_warmupRetryAttempt, WarmupRetrySeconds.Length - 1)];
+                        _warmupRetryAttempt++;
+                        _nextWarmupRetryUtc = nowUtc.AddSeconds(delaySec);
+                        _logger.LogWarning("Initial Scrip Master/subscription sync failed; retrying in {DelaySeconds}s (attempt {Attempt}).",
+                            delaySec, _warmupRetryAttempt);
+                    }
+                }
+
+                if (isTradingDay && hasToken)
                 {
                     // 08:30 IST Scrip Master sync + indicator warm-up.
                     if (timeIst >= _tradingOptions.ScripMasterSyncTimeIst && _lastScripSyncDate != todayIst)
                     {
-                        await RunScripMasterAndWarmupAsync(todayIst, stoppingToken);
-                        _lastScripSyncDate = todayIst;
+                        if (await RunScripMasterAndWarmupAsync(todayIst, stoppingToken))
+                        {
+                            _lastScripSyncDate = todayIst;
+                            _initialWarmupCompleted = true;
+                        }
                     }
 
                     // 08:40 IST Profile / Token health check.
@@ -191,25 +215,51 @@ public sealed class MarketScheduleWorker : BackgroundService
         }
     }
 
-    private async Task RunScripMasterAndWarmupAsync(DateOnly todayIst, CancellationToken ct)
+    public async Task<bool> RunScripMasterAndWarmupAsync(DateOnly todayIst, CancellationToken ct)
     {
+        string activeFutSecId;
+        string activeFutSymbol;
+
         try
         {
             await _scripMaster.SyncAsync(ct);
-            await _vixProvider.RefreshAsync(ct);
 
             var activeFut = _scripMaster.GetCurrentMonthFuture(_tradingOptions.PrimaryUnderlying, todayIst);
-            if (activeFut is null) return;
+            if (activeFut is null)
+            {
+                _logger.LogWarning("No active current-month future found for {Underlying} as of {Date}",
+                    _tradingOptions.PrimaryUnderlying, todayIst);
+                return false;
+            }
 
+            activeFutSecId = activeFut.SecurityId;
+            activeFutSymbol = activeFut.TradingSymbol;
+
+            // Futures support Full Packet (RequestCode 21: LTP + Volume + OI + 5-level depth).
             await _subscriptions.SubscribeAsync(
-            [
-                (DhanExchangeSegment.NseFno, activeFut.SecurityId),
-                (DhanExchangeSegment.IdxI, _tradingOptions.PrimarySpotSecurityId)
-            ], requestCode: 21, ct);
+                [(DhanExchangeSegment.NseFno, activeFut.SecurityId)],
+                requestCode: 21,
+                ct);
 
-            // Fetch trailing 5-minute Futures bars across previous 5 calendar days for 20-bar warm-up.
+            // Spot indices (IDX_I) do NOT have depth or OI — DhanHQ only pushes ticks for Ticker mode (RequestCode 15).
+            await _subscriptions.SubscribeAsync(
+                [(DhanExchangeSegment.IdxI, _tradingOptions.PrimarySpotSecurityId)],
+                requestCode: 15,
+                ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed Scrip Master sync / WebSocket subscription");
+            return false;
+        }
+
+        // Historical warm-up and VIX refresh run independently so a chart API error never blocks live subscriptions.
+        await _vixProvider.RefreshAsync(ct);
+
+        try
+        {
             var warmupCandles = await _dhanRestClient.GetIntradayHistoricalAsync(
-                activeFut.SecurityId,
+                activeFutSecId,
                 "NSE_FNO",
                 "FUTIDX",
                 intervalMinutes: 5,
@@ -217,14 +267,17 @@ public sealed class MarketScheduleWorker : BackgroundService
                 toUtc: _clock.UtcNow,
                 ct);
 
-            _candleFeed.WarmUp(activeFut.SecurityId, warmupCandles);
+            _candleFeed.WarmUp(activeFutSecId, warmupCandles);
             _logger.LogInformation("Warmed up {Count} 5m candles for {Symbol} ({SecId})",
-                warmupCandles.Count, activeFut.TradingSymbol, activeFut.SecurityId);
+                warmupCandles.Count, activeFutSymbol, activeFutSecId);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed morning Scrip Master sync / warm-up");
+            _logger.LogWarning(ex, "Historical 5m warm-up failed for {Symbol} ({SecId}); live feed subscriptions remain active.",
+                activeFutSymbol, activeFutSecId);
         }
+
+        return true;
     }
 
     private async Task PollOptionChainAsync(DateOnly todayIst, CancellationToken ct)

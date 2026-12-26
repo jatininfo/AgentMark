@@ -9,13 +9,23 @@ using Microsoft.Extensions.Options;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
+using TradingAgent.Domain.Time;
 
 namespace TradingAgent.DhanClient;
+
+public enum DisconnectAction
+{
+    RetryWithBackoff = 0,
+    LongBackoff = 1,
+    StopReconnecting = 2
+}
 
 public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscriptionManager
 {
     private const int MaxInstrumentsPerSubscribePacket = 100;
     private static readonly int[] BackoffSeconds = [1, 2, 4, 8, 16, 30];
+    private static readonly TimeSpan ConnectionLimitBackoff = TimeSpan.FromSeconds(120);
+    private static readonly TimeSpan HealthySessionThreshold = TimeSpan.FromSeconds(60);
 
     private readonly DhanOptions _options;
     private readonly ITickPublisher _tickPublisher;
@@ -26,6 +36,7 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
     private ClientWebSocket? _socket;
     public bool IsConnected { get; private set; }
     public DateTime? LastTickAtUtc { get; private set; }
+    public short? LastDisconnectCode { get; private set; }
 
     public DhanMarketFeedWorker(
         IOptions<DhanOptions> options,
@@ -49,27 +60,85 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
         var attempt = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
+            var sessionStartUtc = DateTime.UtcNow;
+            short? disconnectCode = null;
             try
             {
-                await RunConnectionLoopAsync(stoppingToken);
-                attempt = 0;
+                disconnectCode = await RunConnectionLoopAsync(stoppingToken);
+                if (disconnectCode.HasValue)
+                {
+                    LastDisconnectCode = disconnectCode.Value;
+                    var (action, reason) = ClassifyDisconnectCode(disconnectCode.Value);
+                    if (action == DisconnectAction.StopReconnecting)
+                    {
+                        _logger.LogCritical(
+                            "Dhan market feed fatal disconnect code={Code} ({Reason}). Stopping reconnect loop to avoid IP block; update credentials/subscription and restart.",
+                            disconnectCode.Value, reason);
+                        return;
+                    }
+
+                    if (action == DisconnectAction.LongBackoff)
+                    {
+                        attempt++;
+                        _logger.LogWarning(
+                            "Dhan market feed disconnect code={Code} ({Reason}); backing off {DelaySeconds}s before reconnect.",
+                            disconnectCode.Value, reason, (int)ConnectionLimitBackoff.TotalSeconds);
+                        await Task.Delay(ConnectionLimitBackoff, stoppingToken);
+                        continue;
+                    }
+
+                    attempt++;
+                    var dcDelay = BackoffSeconds[Math.Min(attempt - 1, BackoffSeconds.Length - 1)];
+                    _logger.LogWarning(
+                        "Dhan market feed disconnect code={Code} ({Reason}); reconnecting in {DelaySeconds}s (attempt {Attempt}).",
+                        disconnectCode.Value, reason, dcDelay, attempt);
+                    await Task.Delay(TimeSpan.FromSeconds(dcDelay), stoppingToken);
+                    continue;
+                }
+
+                // Reset backoff only when the session stayed healthy for at least 60 seconds.
+                if (DateTime.UtcNow - sessionStartUtc >= HealthySessionThreshold)
+                {
+                    attempt = 0;
+                }
+                else
+                {
+                    attempt++;
+                }
+
+                var delay = BackoffSeconds[Math.Min(Math.Max(0, attempt - 1), BackoffSeconds.Length - 1)];
+                _logger.LogWarning("Dhan market feed closed; reconnecting in {DelaySeconds}s (attempt {Attempt}).", delay, attempt);
+                await Task.Delay(TimeSpan.FromSeconds(delay), stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
+            catch (WebSocketException ex)
+            {
+                IsConnected = false;
+                if (DateTime.UtcNow - sessionStartUtc >= HealthySessionThreshold)
+                {
+                    attempt = 0;
+                }
+                attempt++;
+                var delay = BackoffSeconds[Math.Min(attempt - 1, BackoffSeconds.Length - 1)];
+                _logger.LogWarning(ex, "Dhan market feed WebSocket error (WebSocketErrorCode={WsError}); reconnecting in {DelaySeconds}s (attempt {Attempt})",
+                    ex.WebSocketErrorCode, delay, attempt);
+                await Task.Delay(TimeSpan.FromSeconds(delay), stoppingToken);
+            }
             catch (Exception ex)
             {
                 IsConnected = false;
-                var delay = BackoffSeconds[Math.Min(attempt, BackoffSeconds.Length - 1)];
                 attempt++;
+                var delay = BackoffSeconds[Math.Min(attempt - 1, BackoffSeconds.Length - 1)];
                 _logger.LogWarning(ex, "Dhan market feed disconnected; reconnecting in {DelaySeconds}s (attempt {Attempt})", delay, attempt);
                 await Task.Delay(TimeSpan.FromSeconds(delay), stoppingToken);
             }
         }
     }
 
-    private async Task RunConnectionLoopAsync(CancellationToken ct)
+    private async Task<short?> RunConnectionLoopAsync(CancellationToken ct)
     {
         using var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
@@ -83,15 +152,21 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
 
         await ResubscribeAllAsync(ct);
 
+        var staleTimeout = TimeSpan.FromSeconds(Math.Max(30, _options.WsHeartbeatWatchdogSeconds * 2));
         var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         var messageBuffer = new MemoryStream(1024);
+        using var watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var watchdogTimer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+
+        // Only force a reconnect for tick silence during live NSE market hours when subscribed.
+        // ClientWebSocket replies to server Ping frames internally without returning from ReceiveAsync,
+        // so an unconditional ReceiveAsync timeout causes spurious disconnect loops on weekends/off-hours.
+        var watchdogTask = MonitorStaleTicksAsync(watchdogTimer, staleTimeout, watchdogCts);
+
         try
         {
-            while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            while (socket.State == WebSocketState.Open && !watchdogCts.Token.IsCancellationRequested)
             {
-                using var watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                watchdogCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(15, _options.WsHeartbeatWatchdogSeconds * 2)));
-
                 messageBuffer.SetLength(0);
                 ValueWebSocketReceiveResult result;
                 do
@@ -100,7 +175,7 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
                         _logger.LogWarning("Dhan market feed closed by server: {Status} {Desc}", socket.CloseStatus, socket.CloseStatusDescription);
-                        return;
+                        return null;
                     }
                     messageBuffer.Write(buffer, 0, result.Count);
                 } while (!result.EndOfMessage);
@@ -114,7 +189,7 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
                     if (pkt.DisconnectCode.HasValue)
                     {
                         _logger.LogError("Dhan feed sent disconnect packet code={Code}", pkt.DisconnectCode.Value);
-                        return;
+                        return pkt.DisconnectCode.Value;
                     }
                     if (pkt.Tick is not null)
                     {
@@ -123,14 +198,85 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
                 }
             }
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && watchdogCts.IsCancellationRequested)
+        {
+            _logger.LogWarning("Dhan market feed stale during live market hours (no binary ticks for >{TimeoutSeconds}s); triggering reconnect.",
+                (int)staleTimeout.TotalSeconds);
+            return null;
+        }
         finally
         {
             IsConnected = false;
             _socket = null;
+            await watchdogCts.CancelAsync();
+            try
+            {
+                await watchdogTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
             ArrayPool<byte>.Shared.Return(buffer);
             await messageBuffer.DisposeAsync();
         }
+
+        return null;
     }
+
+    private async Task MonitorStaleTicksAsync(PeriodicTimer timer, TimeSpan staleTimeout, CancellationTokenSource watchdogCts)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(watchdogCts.Token))
+            {
+                var nowUtc = DateTime.UtcNow;
+                if (ShouldEnforceTickWatchdog(nowUtc, _subscriptions.Count, LastTickAtUtc, staleTimeout))
+                {
+                    await watchdogCts.CancelAsync();
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public static bool ShouldEnforceTickWatchdog(
+        DateTime utcNow,
+        int subscriptionCount,
+        DateTime? lastTickAtUtc,
+        TimeSpan staleTimeout)
+    {
+        if (subscriptionCount <= 0 || !lastTickAtUtc.HasValue) return false;
+
+        var ist = IstTime.ToIst(utcNow);
+        if (ist.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return false;
+
+        var timeIst = TimeOnly.FromDateTime(ist);
+        if (timeIst < new TimeOnly(9, 15, 0) || timeIst > new TimeOnly(15, 30, 0)) return false;
+
+        return utcNow - lastTickAtUtc.Value > staleTimeout;
+    }
+
+    public static (DisconnectAction Action, string Reason) ClassifyDisconnectCode(short code) => code switch
+    {
+        805 => (DisconnectAction.LongBackoff, "Maximum 5 concurrent WebSocket connections exceeded"),
+        806 => (DisconnectAction.StopReconnecting, "Data APIs not subscribed on Dhan account"),
+        807 => (DisconnectAction.StopReconnecting, "Access token expired"),
+        808 => (DisconnectAction.StopReconnecting, "Authentication failed"),
+        809 => (DisconnectAction.StopReconnecting, "Invalid access token"),
+        810 => (DisconnectAction.StopReconnecting, "Invalid client ID"),
+        _ => (DisconnectAction.RetryWithBackoff, $"Server disconnect code {code}")
+    };
+
+    public static int GetUnsubscribeRequestCode(int subscribeRequestCode) => subscribeRequestCode switch
+    {
+        15 => 16, // Ticker unsubscribe
+        17 => 18, // Quote unsubscribe
+        21 => 22, // Full unsubscribe
+        _ => 22
+    };
 
     public async Task SubscribeAsync(
         IReadOnlyCollection<(DhanExchangeSegment Segment, string SecurityId)> instruments,
@@ -156,15 +302,18 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
     {
         if (instruments.Count == 0) return;
 
+        var unsubscribeItems = new List<(DhanExchangeSegment Segment, string SecurityId, int RequestCode)>(instruments.Count);
         foreach (var (seg, secId) in instruments)
         {
-            _subscriptions.TryRemove(SubscriptionKey(seg, secId), out _);
+            var code = _subscriptions.TryRemove(SubscriptionKey(seg, secId), out var existing)
+                ? GetUnsubscribeRequestCode(existing.RequestCode)
+                : 22;
+            unsubscribeItems.Add((seg, secId, code));
         }
 
         if (_socket is { State: WebSocketState.Open })
         {
-            // RequestCode 22 unsubscribes Full packets; use 16 for Ticker, 18 for Quote
-            await SendSubscriptionBatchesAsync(_socket, instruments.Select(x => (x.Segment, x.SecurityId, 22)).ToList(), ct);
+            await SendSubscriptionBatchesAsync(_socket, unsubscribeItems, ct);
         }
     }
 

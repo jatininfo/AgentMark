@@ -11,6 +11,7 @@
     <ProjectReference Include="..\..\src\TradingAgent.Agent\TradingAgent.Agent.csproj" />
     <ProjectReference Include="..\..\src\TradingAgent.Execution\TradingAgent.Execution.csproj" />
     <ProjectReference Include="..\..\src\TradingAgent.Infrastructure\TradingAgent.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Host\TradingAgent.Host.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
