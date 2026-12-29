@@ -44,6 +44,14 @@ public sealed class OptionChainSnapshotStore : IOptionChainSnapshotStore
         }
     }
 
+    public int GetSnapshotCount(string underlying)
+    {
+        lock (_sync)
+        {
+            return _snapshots.TryGetValue(underlying, out var list) ? list.Count : 0;
+        }
+    }
+
     public OiChangeEvaluation EvaluateOiUnwinding(
         string underlying,
         decimal futuresPrice,
@@ -53,15 +61,17 @@ public sealed class OptionChainSnapshotStore : IOptionChainSnapshotStore
     {
         OptionChainSnapshot? latest;
         OptionChainSnapshot? baseline;
+        int sameExpiryCount;
 
         lock (_sync)
         {
             if (!_snapshots.TryGetValue(underlying, out var list) || list.Count == 0)
             {
-                return new OiChangeEvaluation(false, 0, 0, null, null, "No Option Chain snapshot available");
+                return new OiChangeEvaluation(false, 0, 0, null, null, "No Option Chain snapshot available (0 snapshots)");
             }
 
             latest = list[^1];
+            sameExpiryCount = list.Count(s => s.ExpiryDate == latest.ExpiryDate);
             var targetTime = latest.CapturedAtUtc.AddMinutes(-Math.Max(1, lookbackMinutes));
             baseline = list
                 .Where(s => s.CapturedAtUtc <= targetTime && s.ExpiryDate == latest.ExpiryDate)
@@ -72,9 +82,8 @@ public sealed class OptionChainSnapshotStore : IOptionChainSnapshotStore
 
         if (baseline is null)
         {
-            // Fallback during morning cold start: compare current OI vs previous_oi is unreliable for 15m unwinding;
-            // explicitly require at least 2 snapshots.
-            return new OiChangeEvaluation(false, 0, 0, null, null, "Insufficient 15m OI snapshot history");
+            // Explicitly require at least 2 snapshots for the same expiry to avoid unreliable morning OI deltas.
+            return new OiChangeEvaluation(false, 0, 0, null, null, $"Warming 15m OI history ({sameExpiryCount}/2 snapshots for {latest.ExpiryDate:yyyy-MM-dd})");
         }
 
         var distinctStrikes = latest.Strikes.Select(s => s.StrikePrice).Distinct().OrderBy(k => k).ToList();

@@ -10,12 +10,14 @@ using TradingAgent.Domain.Universal;
 namespace TradingAgent.Execution;
 
 /// <summary>
-/// Automatically executes CONFIRMED_TRADE_CANDIDATE scanner signals when AutoExecuteScannerSignals
-/// is enabled in system settings.
-/// - In PAPER mode: strictly simulated via PaperExecutionAdapter (ZERO orders ever sent to broker)
-///   and registered in AdaptivePositionMonitor so P&L, SL/Target hits, MFE/MAE & statistics are recorded.
-/// - In LIVE mode: only executes when AutoExecuteInLiveMode is ALSO true and the instrument resolves
-///   cleanly in DhanHQ Scrip Master, passing through PreTradeRiskGate first.
+/// Routes CONFIRMED_TRADE_CANDIDATE scanner signals through the exact same execution & approval pipeline
+/// as strategies:
+/// - PAPER mode + AutoExecuteInPaperMode + AutoExecuteScannerSignals: executes locally via PaperExecutionAdapter ONLY (ZERO broker orders)
+///   and records proposal + audit + position + P&L + stats.
+/// - LIVE mode + AutoExecuteInLiveMode + AutoExecuteScannerSignals: executes via DhanLiveExecutionAdapter (PreTradeRiskGate + Scrip Master required).
+/// - Otherwise (approval-required path — e.g. LIVE without auto-live, or PAPER with auto-paper off):
+///   creates a HITL TradeProposal (Status = Notified), sends approval buttons to Telegram, AND surfaces it in the Dashboard Approval UI.
+///   Nothing executes until the user explicitly approves in Telegram or the Dashboard.
 /// </summary>
 public sealed class ScannerSignalExecutor : IScannerSignalExecutor
 {
@@ -63,16 +65,13 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
     public async Task<int> ExecuteConfirmedCandidatesAsync(ScannerRunRecord run, CancellationToken ct = default)
     {
         var cfg = _settings.Current;
-        if (!cfg.AutoExecuteScannerSignals) return 0;
-
-        // Respect mode-specific auto-execution flags strictly.
-        if (cfg.ExecutionMode == ExecutionMode.Paper && !cfg.AutoExecuteInPaperMode) return 0;
-        if (cfg.ExecutionMode == ExecutionMode.Live && !cfg.AutoExecuteInLiveMode) return 0;
-
-        var executed = 0;
         var modeLabel = cfg.ExecutionMode.ToString().ToUpperInvariant();
         var nowUtc = _clock.UtcNow;
         var todayIst = IstTime.TodayIst(nowUtc);
+
+        var shouldAutoExecute = cfg.AutoExecuteScannerSignals
+                                && ((cfg.ExecutionMode == ExecutionMode.Paper && cfg.AutoExecuteInPaperMode)
+                                    || (cfg.ExecutionMode == ExecutionMode.Live && cfg.AutoExecuteInLiveMode));
 
         var actionable = run.Candidates
             .Where(c => c.TradeDecision.Equals("CONFIRMED_TRADE_CANDIDATE", StringComparison.OrdinalIgnoreCase)
@@ -81,9 +80,32 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                         && c.Target1 is > 0m)
             .ToList();
 
+        if (actionable.Count == 0) return 0;
+
+        // Avoid spamming duplicate HITL proposals when an active Notified proposal already exists for the symbol.
+        var activePendingSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var recentProposals = await _proposalRepo.GetRecentAsync(50, ct);
+            foreach (var rp in recentProposals.Where(p => p.Status == ProposalStatus.Notified && p.ExpiresAtUtc > nowUtc))
+            {
+                activePendingSymbols.Add(rp.Contract.TradingSymbol);
+            }
+        }
+        catch
+        {
+            // Non-fatal; proceed with open-position dedupe only.
+        }
+
+        var processed = 0;
+
         foreach (var c in actionable)
         {
             if (_positionMonitor.OpenPositions.Any(p => p.TradingSymbol.Equals(c.Symbol, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+            if (activePendingSymbols.Contains(c.Symbol))
             {
                 continue;
             }
@@ -126,6 +148,32 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                     StrikeRegime.StandardBreakout, entry, 1m, 0m, 0m, 0m, 0m, 0, 0m, lotSize,
                     1m, rawLots, 60, 0.02m, hardSlPct, rr, $"Scanner {run.ScannerId}");
 
+                // Approval-required path (LIVE safe default, or PAPER with auto-paper off):
+                // Create HITL proposal (Status = Notified) and ask user in Telegram + Dashboard UI.
+                if (!shouldAutoExecute)
+                {
+                    var ttlMinutes = cfg.ExecutionMode == ExecutionMode.Live ? 5 : 15;
+                    var hitlProposal = new TradeProposal(
+                        Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
+                        entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
+                        [$"Scanner: {run.ScannerId}", c.Explanation],
+                        ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes));
+
+                    await _proposalRepo.CreateAsync(hitlProposal, ct);
+                    await _redis.SetLtpAsync(securityId, entry, ct);
+                    var dailyPnl = await _redis.GetDailyPnlAsync(todayIst, ct);
+                    var msgId = await _telegram.SendTradeProposalAsync(hitlProposal, 0m, dailyPnl, ct);
+                    await _proposalRepo.UpdateStatusAsync(hitlProposal.ProposalId, ProposalStatus.Notified,
+                        $"Awaiting approval [{modeLabel}] — Scanner {run.ScannerId}", telegramMessageId: msgId, ct: ct);
+
+                    activePendingSymbols.Add(c.Symbol);
+                    processed++;
+                    _logger.LogInformation("[{Mode} HITL] Queued scanner proposal {ProposalId} for {Scanner}/{Symbol} awaiting Telegram/UI approval",
+                        modeLabel, hitlProposal.ProposalId, run.ScannerId, c.Symbol);
+                    continue;
+                }
+
+                // Auto-execution path (strictly gated by mode-specific flags).
                 var proposal = new TradeProposal(
                     Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
                     entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
@@ -174,7 +222,7 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                     MaxRiskInr: maxRisk);
 
                 await _positionMonitor.RegisterPositionAsync(position, ct);
-                executed++;
+                processed++;
 
                 await _telegram.SendAlertAsync(
                     $"🤖 [{modeLabel} SCANNER EXECUTED] {run.ScannerId} — {c.Symbol}\n" +
@@ -184,10 +232,10 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Scanner auto-execution failed for {Scanner}/{Symbol}", run.ScannerId, c.Symbol);
+                _logger.LogWarning(ex, "Scanner execution/proposal failed for {Scanner}/{Symbol}", run.ScannerId, c.Symbol);
             }
         }
 
-        return executed;
+        return processed;
     }
 }

@@ -1,16 +1,19 @@
 import React, { useState } from 'react';
 import { Check, ClipboardCheck, ShieldX, Sparkles, Timer } from 'lucide-react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import type { ProposalItem, ProposalsResponse } from '../types';
+import type { OverviewResponse, ProposalItem, ProposalsResponse } from '../types';
 import { formatInr, formatIstDateTime, formatPct, formatPrice } from '../lib/format';
 import { PriceRangeLadder, RadialGauge, TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   data?: ProposalsResponse;
+  overview?: OverviewResponse;
   nowMs: number;
   busyProposalId: string | null;
   onDecision: (proposalId: string, action: 'approve' | 'half' | 'reject') => void;
+  onNavigate?: (tab: string) => void;
+  onSync?: () => void;
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -35,7 +38,7 @@ const BAR_COLORS: Record<string, string> = {
   Expired: '#64748b',
 };
 
-export const ProposalsPage: React.FC<Props> = ({ data, nowMs, busyProposalId, onDecision }) => {
+export const ProposalsPage: React.FC<Props> = ({ data, overview, nowMs, busyProposalId, onDecision, onNavigate, onSync }) => {
   const [filter, setFilter] = useState('all');
 
   const items = data?.items ?? [];
@@ -182,10 +185,52 @@ export const ProposalsPage: React.FC<Props> = ({ data, nowMs, busyProposalId, on
           <TimestampBadge utc={data?.generatedAtUtc} nowMs={nowMs} prefix="Synced" />
         </div>
         {pending.length === 0 ? (
-          <div className="empty-state">
+          <div className="empty-state" style={{ gap: 10 }}>
             <ClipboardCheck size={24} className="muted" />
-            <span>No active proposals awaiting approval right now.</span>
-            <span style={{ fontSize: 11.5 }}>New proposals appear automatically when V-Squeeze triggers inside an active entry window.</span>
+            <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>No active proposals awaiting approval right now.</span>
+            <span style={{ fontSize: 12, maxWidth: 680 }}>
+              Proposals appear here (and in Telegram) whenever <strong>V-Squeeze</strong> triggers inside an active window or a <strong>Scanner</strong> finds a confirmed setup requiring approval.
+            </span>
+            {overview && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center', marginTop: 4 }}>
+                <span className={`badge ${overview.executionMode === 'LIVE' ? 'red' : 'blue'}`}>Mode: {overview.executionMode}</span>
+                <span className={`badge ${overview.sessionState.includes('Active') ? 'green' : 'amber'}`}>{overview.sessionState}</span>
+                <span className={`badge ${overview.feeds.marketFeedConnected ? 'green' : 'amber'}`}>
+                  Market Feed: {overview.feeds.marketFeedConnected ? 'UP' : 'DOWN'}
+                </span>
+                {overview.pipelineDiagnostics && (
+                  <>
+                    <span className={`badge ${overview.pipelineDiagnostics.warmupBars >= overview.pipelineDiagnostics.minWarmupBars ? 'green' : 'amber'}`}>
+                      5m Bars: {overview.pipelineDiagnostics.warmupBars}/{overview.pipelineDiagnostics.minWarmupBars}
+                    </span>
+                    <span className={`badge ${overview.pipelineDiagnostics.optionChainSnapshots >= 2 ? 'green' : 'amber'}`}>
+                      OI Snapshots: {overview.pipelineDiagnostics.optionChainSnapshots}/2
+                    </span>
+                    <span className="badge blue">
+                      Signals Logged: {overview.pipelineDiagnostics.totalSignalEvaluations} ({overview.pipelineDiagnostics.passedSignalsCount} passed)
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+            {overview?.pipelineDiagnostics && Object.keys(overview.pipelineDiagnostics.signalGateCounts).length > 0 && (
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                Top blocked gates:{' '}
+                <span className="mono">
+                  {Object.entries(overview.pipelineDiagnostics.signalGateCounts)
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 5)
+                    .map(([g, c]) => `${g}:${c}`)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+              {onSync && <button className="btn btn-sm" onClick={onSync}>Sync Market Data</button>}
+              {onNavigate && <button className="btn btn-sm" onClick={() => onNavigate('orders')}>Inspect Signal Gate Logs</button>}
+              {onNavigate && <button className="btn btn-sm" onClick={() => onNavigate('ume-scanners')}>Run Scanners (12)</button>}
+              {onNavigate && <button className="btn btn-sm" onClick={() => onNavigate('health')}>Execution Settings</button>}
+            </div>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

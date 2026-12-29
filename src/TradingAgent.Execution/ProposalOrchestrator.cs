@@ -135,12 +135,18 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             nextChain = await _dhanRestClient.GetOptionChainAsync(underlyingScrip, _tradingOptions.PrimarySpotSegment, expiries[1], signal.Underlying, ct);
         }
 
-        var contract = _strikeSelector.SelectContract(signal, currentChain, nextChain, todayIst);
-        if (contract is null)
+        var selection = _strikeSelector.SelectContractWithDiagnostics(signal, currentChain, nextChain, todayIst);
+        if (selection is null)
         {
-            await LogAndNotifySkippedAsync(signal, "STRIKE_SELECTOR", "No contract passed DynamicStrikeSelector gates", ct);
+            var fallback = _strikeSelector.SelectContract(signal, currentChain, nextChain, todayIst);
+            selection = new StrikeSelectionResult(fallback, fallback is null ? "No contract passed DynamicStrikeSelector gates" : null);
+        }
+        if (selection.Contract is null)
+        {
+            await LogAndNotifySkippedAsync(signal, "STRIKE_SELECTOR", selection.FailureReason ?? "No contract passed DynamicStrikeSelector gates", ct);
             return;
         }
+        var contract = selection.Contract;
 
         // Invoke Semantic Kernel AI enrichment ONLY after deterministic signal & strike selection.
         var aiResult = await _aiAgent.EnrichAsync(signal, contract, ct);
@@ -286,11 +292,17 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Approved, $"Approved ({requestedLots} lots)", nowUtc, ct: ct);
             await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Executing, ct: ct);
 
+            var scripInfo = _scripMaster.GetBySecurityId(proposal.Contract.SecurityId);
+            var orderSegment = scripInfo?.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) == true
+                ? DhanExchangeSegment.NseEq
+                : DhanExchangeSegment.NseFno;
+            var strategyName = ResolveStrategyName(proposal);
+
             var orderRequest = new OrderRequest(
                 proposalId.ToString("N")[..24],
                 proposal.Contract.SecurityId,
                 proposal.Contract.TradingSymbol,
-                DhanExchangeSegment.NseFno,
+                orderSegment,
                 OrderSide.Buy,
                 OrderType.Market,
                 requestedQty,
@@ -335,7 +347,9 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             var scaledMaxRisk = proposal.Lots > 0
                 ? Math.Round(proposal.MaxRiskInr * requestedLots / proposal.Lots, 2)
                 : _sizingService.CalculateMaxRiskInr(fillPrice, proposal.Contract.HardSlPct, requestedLots, proposal.Contract.LotSize);
-            var futuresSecurityId = _scripMaster.GetCurrentMonthFuture(proposal.Underlying, IstTime.TodayIst(_clock.UtcNow))?.SecurityId ?? string.Empty;
+            var futuresSecurityId = orderSegment == DhanExchangeSegment.NseEq
+                ? proposal.Contract.SecurityId
+                : (_scripMaster.GetCurrentMonthFuture(proposal.Underlying, IstTime.TodayIst(_clock.UtcNow))?.SecurityId ?? string.Empty);
             var position = new PositionState(
                 Guid.NewGuid(),
                 proposalId,
@@ -360,7 +374,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
                 false,
                 false,
                 false,
-                StrategyName: "VSqueezeOptionStrategy",
+                StrategyName: strategyName,
                 ExecutionMode: execMode,
                 MaxRiskInr: scaledMaxRisk);
 
@@ -431,4 +445,19 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             Math.Round(stopLossPrice, 2),
             Math.Round(targetPrice, 2),
             Math.Round(riskRewardRatio, 2)), ct);
+
+    private static string ResolveStrategyName(TradeProposal proposal)
+    {
+        var reason = proposal.Contract.SelectionReason;
+        if (!string.IsNullOrWhiteSpace(reason) && reason.StartsWith("Scanner ", StringComparison.OrdinalIgnoreCase))
+        {
+            return reason["Scanner ".Length..].Trim();
+        }
+        var rationale = proposal.AiRationale.FirstOrDefault(r => r.StartsWith("Scanner:", StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(rationale))
+        {
+            return rationale["Scanner:".Length..].Trim();
+        }
+        return "VSqueezeOptionStrategy";
+    }
 }

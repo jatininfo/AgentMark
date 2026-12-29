@@ -41,8 +41,14 @@ public sealed class TelegramUpdateHandler
     private readonly TradingOptions _tradingOptions;
     private readonly RiskOptions _riskOptions;
     private readonly TelegramOptions _telegramOptions;
+    private readonly IExecutionSettingsService? _executionSettings;
     private readonly IClock _clock;
     private readonly ILogger<TelegramUpdateHandler> _logger;
+
+    private ExecutionMode ActiveMode => _executionSettings?.Current.ExecutionMode ?? _tradingOptions.ExecutionMode;
+    private bool AutoPaperEnabled => _executionSettings?.Current.AutoExecuteInPaperMode ?? _tradingOptions.AutoExecuteInPaperMode;
+    private bool AutoLiveEnabled => _executionSettings?.Current.AutoExecuteInLiveMode ?? _tradingOptions.AutoExecuteInLiveMode;
+    private bool NotifyAllEnabled => _executionSettings?.Current.NotifyTelegramOnAllSignals ?? _tradingOptions.NotifyTelegramOnAllSignals;
 
     public TelegramUpdateHandler(
         ITelegramBotMessenger telegram,
@@ -68,7 +74,8 @@ public sealed class TelegramUpdateHandler
         IOptions<RiskOptions> riskOptions,
         IOptions<TelegramOptions> telegramOptions,
         IClock clock,
-        ILogger<TelegramUpdateHandler> logger)
+        ILogger<TelegramUpdateHandler> logger,
+        IExecutionSettingsService? executionSettings = null)
     {
         _telegram = telegram;
         _orchestrator = orchestrator;
@@ -92,6 +99,7 @@ public sealed class TelegramUpdateHandler
         _tradingOptions = tradingOptions.Value;
         _riskOptions = riskOptions.Value;
         _telegramOptions = telegramOptions.Value;
+        _executionSettings = executionSettings;
         _clock = clock;
         _logger = logger;
     }
@@ -351,7 +359,7 @@ public sealed class TelegramUpdateHandler
     {
         var (halted, _) = await _redis.GetSystemHaltedAsync(ct);
         var text =
-            $"🤖 AgentMark Trading Bot ({_tradingOptions.ExecutionMode})\n\n" +
+            $"🤖 AgentMark Trading Bot ({ActiveMode})\n\n" +
             "Monitoring:\n" +
             "• /status — Mode, feeds, positions, P&L & VIX\n" +
             "• /health — Check all 8 dependency connections\n" +
@@ -390,12 +398,17 @@ public sealed class TelegramUpdateHandler
             ? $"{_scripMaster.AllInstruments.Count:N0} ({IstTime.ToIst(_scripMaster.LastSyncedAtUtc.Value):HH:mm} IST)"
             : "not synced";
 
+        var activeFut = _scripMaster.GetCurrentMonthFuture(_tradingOptions.PrimaryUnderlying, today);
+        var warmupBars = activeFut is not null
+            ? _candleFeed.GetHistory(activeFut.SecurityId, CandleTimeframe.FiveMinutes).Count
+            : 0;
+
         var text =
-            $"📊 STATUS ({_tradingOptions.ExecutionMode})\n" +
+            $"📊 STATUS ({ActiveMode})\n" +
             $"Halted: {(halted ? "YES" : "NO")}{(haltReason is null ? "" : $" ({haltReason})")}\n" +
-            $"AutoPaper: {(_tradingOptions.AutoExecuteInPaperMode ? "ON" : "OFF")} | SignalAlerts: {(_tradingOptions.NotifyTelegramOnAllSignals ? "ON" : "OFF")}\n" +
+            $"AutoPaper: {(AutoPaperEnabled ? "ON" : "OFF")} | AutoLive: {(AutoLiveEnabled ? "ON" : "OFF")} | Alerts: {(NotifyAllEnabled ? "ON" : "OFF")}\n" +
             $"Feed: Market={(_feedStatus.IsMarketFeedConnected ? "UP" : "DOWN")} (last tick: {lastTickIst}) | Orders={(_feedStatus.IsOrderFeedConnected ? "UP" : "DOWN")}\n" +
-            $"Scrip Master: {scripSync}\n" +
+            $"Scrip Master: {scripSync} | 5m Bars: {warmupBars}/26\n" +
             $"Open Positions: {_positionMonitor.OpenPositions.Count}\n" +
             $"Realized P&L: ₹{realizedPnl:+0.00;-0.00;0.00} | Unrealized: ₹{unrealizedPnl:+0.00;-0.00;0.00}\n" +
             $"Consecutive Losses: {losses}\n" +
@@ -446,7 +459,7 @@ public sealed class TelegramUpdateHandler
         if (open.Count == 0)
         {
             await _telegram.SendPositionsMessageAsync(
-                $"📭 No open positions ({_tradingOptions.ExecutionMode} mode).\nChecked: {IstTime.ToIst(_clock.UtcNow):HH:mm:ss} IST",
+                $"📭 No open positions ({ActiveMode} mode).\nChecked: {IstTime.ToIst(_clock.UtcNow):HH:mm:ss} IST",
                 hasOpenPositions: false,
                 editMessageId,
                 ct);
@@ -454,7 +467,7 @@ public sealed class TelegramUpdateHandler
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine($"📈 OPEN POSITIONS ({open.Count}) — {_tradingOptions.ExecutionMode}");
+        sb.AppendLine($"📈 OPEN POSITIONS ({open.Count}) — {ActiveMode}");
         decimal totalUnrealized = 0m;
 
         foreach (var p in open)
@@ -490,7 +503,7 @@ public sealed class TelegramUpdateHandler
         {
             var f = await _dhanRest.GetFundLimitAsync(ct);
             await _telegram.SendAlertAsync(
-                $"💰 DHANHQ FUNDS ({_tradingOptions.ExecutionMode})\n" +
+                $"💰 DHANHQ FUNDS ({ActiveMode})\n" +
                 $"Available Balance: ₹{f.AvailableBalance:N2}\n" +
                 $"Utilized Margin: ₹{f.UtilizedMargin:N2}\n" +
                 $"Collateral: ₹{f.CollateralAmount:N2}\n" +
@@ -543,7 +556,7 @@ public sealed class TelegramUpdateHandler
 
     private async Task SendOrdersAsync(CancellationToken ct)
     {
-        if (_tradingOptions.ExecutionMode == ExecutionMode.Live)
+        if (ActiveMode == ExecutionMode.Live)
         {
             try
             {
@@ -569,12 +582,12 @@ public sealed class TelegramUpdateHandler
         var audits = await _auditRepo.GetRecentAsync(8, ct);
         if (audits.Count == 0)
         {
-            await _telegram.SendAlertAsync($"🧾 No orders logged yet ({_tradingOptions.ExecutionMode} mode).", ct);
+            await _telegram.SendAlertAsync($"🧾 No orders logged yet ({ActiveMode} mode).", ct);
             return;
         }
 
         var auditSb = new StringBuilder();
-        auditSb.AppendLine($"🧾 RECENT ORDER AUDIT LOG (Last {audits.Count}, {_tradingOptions.ExecutionMode})");
+        auditSb.AppendLine($"🧾 RECENT ORDER AUDIT LOG (Last {audits.Count}, {ActiveMode})");
         foreach (var a in audits)
         {
             var ist = IstTime.ToIst(a.CreatedAtUtc);
@@ -661,7 +674,7 @@ public sealed class TelegramUpdateHandler
         var o = report.Overall;
         var pfStr = o.ProfitFactor >= 999m ? "∞" : $"{o.ProfitFactor:0.00}";
         var sb = new StringBuilder();
-        sb.AppendLine($"📊 PERFORMANCE REPORT ({_tradingOptions.ExecutionMode})");
+        sb.AppendLine($"📊 PERFORMANCE REPORT ({ActiveMode})");
         sb.AppendLine($"Trades: {o.TotalTrades} (Closed: {o.ClosedTrades}, Open: {o.OpenTrades})");
         sb.AppendLine($"W/L/BE: {o.Wins}/{o.Losses}/{o.Breakeven} | Win Rate: {o.WinRatePct:0.0}% | PF: {pfStr}");
         sb.AppendLine($"Net P&L: ₹{o.TotalNetPnlInr:+0.00;-0.00;0.00} | Unrealized: ₹{o.UnrealizedNetPnlInr:+0.00;-0.00;0.00}");

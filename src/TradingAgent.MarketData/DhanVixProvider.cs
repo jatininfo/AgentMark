@@ -3,15 +3,18 @@ using Microsoft.Extensions.Options;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Time;
+using TradingAgent.Domain.Universal;
 
 namespace TradingAgent.MarketData;
 
 /// <summary>
 /// Tracks India VIX and its 5-day slope: ΔVIX_5d = VIX_{t-1} - VIX_{t-6}.
+/// Uses DhanHQ daily historical first, with automatic fallback to NSE Bhavcopy MCP (market mood / index history).
 /// </summary>
 public sealed class DhanVixProvider : IVixProvider
 {
     private readonly IDhanRestClient _dhanRestClient;
+    private readonly INseMcpClient? _nseMcp;
     private readonly TradingOptions _tradingOptions;
     private readonly StrategyOptions _strategyOptions;
     private readonly IClock _clock;
@@ -35,9 +38,11 @@ public sealed class DhanVixProvider : IVixProvider
         IOptions<TradingOptions> tradingOptions,
         IOptions<StrategyOptions> strategyOptions,
         IClock clock,
-        ILogger<DhanVixProvider> logger)
+        ILogger<DhanVixProvider> logger,
+        INseMcpClient? nseMcp = null)
     {
         _dhanRestClient = dhanRestClient;
+        _nseMcp = nseMcp;
         _tradingOptions = tradingOptions.Value;
         _strategyOptions = strategyOptions.Value;
         _clock = clock;
@@ -52,9 +57,11 @@ public sealed class DhanVixProvider : IVixProvider
 
     public async Task RefreshAsync(CancellationToken ct = default)
     {
+        var todayIst = IstTime.TodayIst(_clock.UtcNow);
+        var refreshed = false;
+
         try
         {
-            var todayIst = IstTime.TodayIst(_clock.UtcNow);
             var fromDate = todayIst.AddDays(-20);
             var candles = await _dhanRestClient.GetDailyHistoricalAsync(
                 _tradingOptions.IndiaVixSecurityId,
@@ -71,17 +78,46 @@ public sealed class DhanVixProvider : IVixProvider
                 // Formula from spec §4.3: ΔVIX_5d = VIX_{t-1} - VIX_{t-6}
                 CurrentVix = ordered[^1].Close;
                 Vix5DaySlope = Math.Round(ordered[^1].Close - ordered[^6].Close, 2);
-                _logger.LogInformation("VIX refreshed: current={Vix}, slope5d={Slope}, regime={Regime}", CurrentVix, Vix5DaySlope, RegimeLabel);
+                refreshed = true;
+                _logger.LogInformation("VIX refreshed from DhanHQ: current={Vix}, slope5d={Slope}, regime={Regime}", CurrentVix, Vix5DaySlope, RegimeLabel);
             }
             else if (ordered.Count > 0)
             {
                 CurrentVix = ordered[^1].Close;
                 Vix5DaySlope = 0m;
+                refreshed = true;
             }
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to refresh India VIX from DhanHQ; retaining VIX={Vix}, slope={Slope}", CurrentVix, Vix5DaySlope);
+            _logger.LogWarning(ex, "Failed to refresh India VIX from DhanHQ; attempting NSE Bhavcopy MCP fallback.");
+        }
+
+        if (!refreshed && _nseMcp is { IsEnabled: true })
+        {
+            try
+            {
+                var hist = await _nseMcp.GetIndexHistoryAsync("INDIA VIX", 20, todayIst, ct);
+                if (hist.Count >= 6)
+                {
+                    CurrentVix = hist[^1].Close;
+                    Vix5DaySlope = Math.Round(hist[^1].Close - hist[^6].Close, 2);
+                    _logger.LogInformation("VIX refreshed from NSE Bhavcopy MCP history: current={Vix}, slope5d={Slope}, regime={Regime}", CurrentVix, Vix5DaySlope, RegimeLabel);
+                    return;
+                }
+
+                var mood = await _nseMcp.GetMarketMoodAsync(null, ct);
+                if (mood?.Vix is > 0m)
+                {
+                    CurrentVix = mood.Vix.Value;
+                    Vix5DaySlope = mood.VixChangePct.HasValue ? Math.Round(mood.Vix.Value * mood.VixChangePct.Value / 100m, 2) : 0m;
+                    _logger.LogInformation("VIX refreshed from NSE Bhavcopy MCP market mood: current={Vix}, regime={Regime}", CurrentVix, RegimeLabel);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "NSE Bhavcopy MCP VIX fallback failed; retaining VIX={Vix}, slope={Slope}", CurrentVix, Vix5DaySlope);
+            }
         }
     }
 }

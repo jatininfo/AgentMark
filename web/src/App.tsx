@@ -39,6 +39,7 @@ import type {
   SignalsResponse,
 } from './types';
 import type {
+  BacktestRunResult,
   BacktestRunSummary,
   BreadthResponse,
   MacroSnapshot,
@@ -138,6 +139,8 @@ export function App() {
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
   const [runningScannerId, setRunningScannerId] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState<ScannerRunRecord | null>(null);
+  const [lastBacktest, setLastBacktest] = useState<BacktestRunResult | null>(null);
+  const [runningBacktest, setRunningBacktest] = useState(false);
   const [confirmModal, setConfirmModal] = useState<null | 'kill' | 'squareoff'>(null);
   const [killConfirmText, setKillConfirmText] = useState('');
   const [killReason, setKillReason] = useState('');
@@ -616,15 +619,18 @@ export function App() {
   };
 
   const handleRunBacktest = async (scannerId: string, symbol: string, lookbackDays: number) => {
+    setRunningBacktest(true);
     try {
-      const res = await api.post<{ succeeded: boolean; error?: string }>('/api/v1/backtests/run', { scannerId, symbol, lookbackDays });
+      const res = await api.post<BacktestRunResult>('/api/v1/backtests/run', { scannerId, symbol, lookbackDays });
       if (res.succeeded) {
+        setLastBacktest(res);
         queryClient.invalidateQueries({ queryKey: ['ume-backtests'] });
-        pushToast('ok', `Backtest completed for ${symbol} (${scannerId}).`);
+        pushToast('ok', `Backtest completed for ${symbol} (${scannerId} · ${res.interval ?? '1d'} · ${res.trades?.length ?? 0} trades).`);
       } else {
         pushToast('err', res.error ?? 'Backtest failed (insufficient real data).');
       }
     } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Backtest failed'); }
+    finally { setRunningBacktest(false); }
   };
 
   const handleRiskCheck = async (entryPremium: number, stopPoints: number, lots: number): Promise<RiskAssessment | null> => {
@@ -784,6 +790,8 @@ export function App() {
               overview={overview}
               health={healthQuery.data}
               funds={fundsQuery.data}
+              pendingProposals={(proposalsQuery.data?.items ?? []).filter((p) => p.isActionable && new Date(p.expiresAtUtc).getTime() > nowMs)}
+              busyProposalId={busyProposalId}
               nowMs={nowMs}
               busyAction={busyAction}
               onSync={handleSync}
@@ -791,6 +799,7 @@ export function App() {
               onSquareOff={() => setConfirmModal('squareoff')}
               onKill={() => setConfirmModal('kill')}
               onResume={handleResume}
+              onDecision={handleDecision}
               onNavigate={(next) => setTab(next as TabId)}
             />
           )}
@@ -803,11 +812,26 @@ export function App() {
           )}
 
           {tab === 'proposals' && (
-            <ProposalsPage data={proposalsQuery.data} nowMs={nowMs} busyProposalId={busyProposalId} onDecision={handleDecision} />
+            <ProposalsPage
+              data={proposalsQuery.data}
+              overview={overview}
+              nowMs={nowMs}
+              busyProposalId={busyProposalId}
+              onDecision={handleDecision}
+              onNavigate={(next) => setTab(next as TabId)}
+              onSync={handleSync}
+            />
           )}
 
           {tab === 'positions' && (
-            <PositionsPage data={positionsQuery.data} nowMs={nowMs} busyAction={busyAction} onSquareOff={() => setConfirmModal('squareoff')} />
+            <PositionsPage
+              data={positionsQuery.data}
+              overview={overview}
+              nowMs={nowMs}
+              busyAction={busyAction}
+              onSquareOff={() => setConfirmModal('squareoff')}
+              onNavigate={(next) => setTab(next as TabId)}
+            />
           )}
 
           {tab === 'performance' && (
@@ -896,6 +920,8 @@ export function App() {
               perfItems={watchlistPerfQuery.data?.items ?? []}
               byScanner={watchlistPerfQuery.data?.byScanner ?? []}
               backtests={backtestsQuery.data?.runs ?? []}
+              lastBacktest={lastBacktest}
+              runningBacktest={runningBacktest}
               nowMs={nowMs}
               onCreateWatchlist={handleCreateWatchlist}
               onDeleteItem={handleDeleteWatchlistItem}

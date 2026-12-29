@@ -69,6 +69,7 @@ public interface IOptionChainSnapshotStore
 {
     void RecordSnapshot(OptionChainSnapshot snapshot);
     OptionChainSnapshot? GetLatest(string underlying);
+    int GetSnapshotCount(string underlying) => GetLatest(underlying) is null ? 0 : 1;
     OiChangeEvaluation EvaluateOiUnwinding(string underlying, decimal futuresPrice, TradeDirection direction, int lookbackMinutes, decimal dominanceRatio);
 }
 
@@ -88,9 +89,16 @@ public interface IStrategy
         new(EvaluateCandleClose(closedCandle, candleHistory, sessionVwap), null);
 }
 
+public sealed record StrikeSelectionResult(SelectedContract? Contract, string? FailureReason);
+
 public interface IDynamicStrikeSelector
 {
     SelectedContract? SelectContract(SignalEvent signal, OptionChainSnapshot currentExpiryChain, OptionChainSnapshot? nextExpiryChain, DateOnly tradingDateIst);
+    StrikeSelectionResult SelectContractWithDiagnostics(SignalEvent signal, OptionChainSnapshot currentExpiryChain, OptionChainSnapshot? nextExpiryChain, DateOnly tradingDateIst)
+    {
+        var c = SelectContract(signal, currentExpiryChain, nextExpiryChain, tradingDateIst);
+        return new(c, c is null ? "No contract passed DynamicStrikeSelector gates" : null);
+    }
 }
 
 public interface IAiEnrichmentAgent

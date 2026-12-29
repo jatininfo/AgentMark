@@ -19,6 +19,7 @@ public sealed class StrategyExecutionWorker : BackgroundService
     private readonly IPositionMonitor _positionMonitor;
     private readonly IStrategySignalLogRepository _signalLogRepo;
     private readonly TradingOptions _tradingOptions;
+    private readonly IExecutionSettingsService? _executionSettings;
     private readonly ILogger<StrategyExecutionWorker> _logger;
 
     public StrategyExecutionWorker(
@@ -28,7 +29,8 @@ public sealed class StrategyExecutionWorker : BackgroundService
         IPositionMonitor positionMonitor,
         IStrategySignalLogRepository signalLogRepo,
         IOptions<TradingOptions> tradingOptions,
-        ILogger<StrategyExecutionWorker> logger)
+        ILogger<StrategyExecutionWorker> logger,
+        IExecutionSettingsService? executionSettings = null)
     {
         _candleFeed = candleFeed;
         _strategy = strategy;
@@ -36,6 +38,7 @@ public sealed class StrategyExecutionWorker : BackgroundService
         _positionMonitor = positionMonitor;
         _signalLogRepo = signalLogRepo;
         _tradingOptions = tradingOptions.Value;
+        _executionSettings = executionSettings;
         _logger = logger;
     }
 
@@ -62,7 +65,7 @@ public sealed class StrategyExecutionWorker : BackgroundService
                 }
                 else if (eval.AuditLog is not null)
                 {
-                    var mode = _tradingOptions.ExecutionMode.ToString().ToUpperInvariant();
+                    var mode = (_executionSettings?.Current.ExecutionMode ?? _tradingOptions.ExecutionMode).ToString().ToUpperInvariant();
                     await _signalLogRepo.AddAsync(eval.AuditLog with { ExecutionMode = mode }, stoppingToken);
                 }
             }
@@ -294,27 +297,53 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
                 activeFutSymbol, activeFutSecId);
         }
 
+        var nowIst = IstTime.ToIst(_clock.UtcNow);
+        var timeIst = IstTime.TimeOfDayIst(_clock.UtcNow);
+        if (nowIst.DayOfWeek is not DayOfWeek.Saturday and not DayOfWeek.Sunday
+            && timeIst >= new TimeOnly(9, 15) && timeIst <= new TimeOnly(15, 0))
+        {
+            await PollOptionChainAsync(todayIst, ct);
+            _lastOptionChainPollUtc = _clock.UtcNow;
+        }
+
         return true;
     }
 
     private async Task PollOptionChainAsync(DateOnly todayIst, CancellationToken ct)
     {
-        var scripId = int.TryParse(_tradingOptions.PrimarySpotSecurityId, out var id) ? id : 13;
-        var expiries = _scripMaster.GetUpcomingOptionExpiries(_tradingOptions.PrimaryUnderlying, todayIst);
-        if (expiries.Count == 0)
+        try
         {
-            expiries = await _dhanRestClient.GetOptionExpiryListAsync(scripId, _tradingOptions.PrimarySpotSegment, ct);
+            var scripId = int.TryParse(_tradingOptions.PrimarySpotSecurityId, out var id) ? id : 13;
+            var expiries = _scripMaster.GetUpcomingOptionExpiries(_tradingOptions.PrimaryUnderlying, todayIst);
+            if (expiries.Count == 0)
+            {
+                expiries = await _dhanRestClient.GetOptionExpiryListAsync(scripId, _tradingOptions.PrimarySpotSegment, ct);
+            }
+            if (expiries.Count == 0)
+            {
+                _logger.LogWarning("Option chain poll skipped: no upcoming expiries for {Underlying}", _tradingOptions.PrimaryUnderlying);
+                return;
+            }
+
+            var snapshot = await _dhanRestClient.GetOptionChainAsync(
+                scripId,
+                _tradingOptions.PrimarySpotSegment,
+                expiries[0],
+                _tradingOptions.PrimaryUnderlying,
+                ct);
+
+            _oiStore.RecordSnapshot(snapshot);
+            var count = _oiStore.GetSnapshotCount(_tradingOptions.PrimaryUnderlying);
+            if (count <= 2)
+            {
+                _logger.LogInformation("Recorded option chain snapshot #{Count} for {Underlying} expiry {Expiry} ({Strikes} strikes)",
+                    count, _tradingOptions.PrimaryUnderlying, expiries[0], snapshot.Strikes.Count);
+            }
         }
-        if (expiries.Count == 0) return;
-
-        var snapshot = await _dhanRestClient.GetOptionChainAsync(
-            scripId,
-            _tradingOptions.PrimarySpotSegment,
-            expiries[0],
-            _tradingOptions.PrimaryUnderlying,
-            ct);
-
-        _oiStore.RecordSnapshot(snapshot);
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Option chain poll failed for {Underlying}; will retry next interval.", _tradingOptions.PrimaryUnderlying);
+        }
     }
 }
 

@@ -38,6 +38,13 @@ public sealed class DynamicStrikeSelector : IDynamicStrikeSelector
         SignalEvent signal,
         OptionChainSnapshot currentExpiryChain,
         OptionChainSnapshot? nextExpiryChain,
+        DateOnly tradingDateIst) =>
+        SelectContractWithDiagnostics(signal, currentExpiryChain, nextExpiryChain, tradingDateIst).Contract;
+
+    public StrikeSelectionResult SelectContractWithDiagnostics(
+        SignalEvent signal,
+        OptionChainSnapshot currentExpiryChain,
+        OptionChainSnapshot? nextExpiryChain,
         DateOnly tradingDateIst)
     {
         var currentDte = IstTime.TradingDaysBetween(tradingDateIst, currentExpiryChain.ExpiryDate);
@@ -50,20 +57,32 @@ public sealed class DynamicStrikeSelector : IDynamicStrikeSelector
         var optType = signal.Direction == TradeDirection.LongCE ? OptionType.Call : OptionType.Put;
         var effectiveDte = IstTime.TradingDaysBetween(tradingDateIst, targetChain.ExpiryDate);
 
-        // Pre-score liquidity & spread gates (§4.5).
-        var liquidCandidates = targetChain.Strikes
-            .Where(s => s.OptionType == optType
-                        && s.OpenInterest >= _strategyOptions.MinOptionOpenInterest
-                        && s.LastPrice > 0m
-                        && s.Greeks is not null
-                        && s.BidAskSpreadPct <= _strategyOptions.MaxBidAskSpreadPct)
-            .ToList();
+        var sameType = targetChain.Strikes.Where(s => s.OptionType == optType).ToList();
+        if (sameType.Count == 0)
+        {
+            var msg = $"No {optType} strikes found in option chain for {signal.Underlying} expiry {targetChain.ExpiryDate:yyyy-MM-dd}";
+            _logger.LogWarning("{Reason}", msg);
+            return new(null, msg);
+        }
+
+        // Pre-score liquidity & spread gates (§4.5) with explicit failure counters for audit trail.
+        int failLtp = 0, failGreeks = 0, failOi = 0, failSpread = 0;
+        var liquidCandidates = new List<OptionStrikeData>(sameType.Count);
+        foreach (var s in sameType)
+        {
+            if (s.LastPrice <= 0m) { failLtp++; continue; }
+            if (s.Greeks is null) { failGreeks++; continue; }
+            if (s.OpenInterest < _strategyOptions.MinOptionOpenInterest) { failOi++; continue; }
+            var oneSidedBook = (s.TopBidPrice > 0m) != (s.TopAskPrice > 0m);
+            if (oneSidedBook || s.BidAskSpreadPct > _strategyOptions.MaxBidAskSpreadPct) { failSpread++; continue; }
+            liquidCandidates.Add(s);
+        }
 
         if (liquidCandidates.Count == 0)
         {
-            _logger.LogWarning("No option strikes passed liquidity/spread gates for {Underlying} {OptType} expiry {Expiry}",
-                signal.Underlying, optType, targetChain.ExpiryDate);
-            return null;
+            var msg = $"0/{sameType.Count} {optType} strikes passed liquidity gates (exp {targetChain.ExpiryDate:yyyy-MM-dd}: noLtp={failLtp}, noGreeks={failGreeks}, lowOi={failOi}, wideSpread/oneSided={failSpread})";
+            _logger.LogWarning("{Reason}", msg);
+            return new(null, msg);
         }
 
         var inBand = liquidCandidates
@@ -90,8 +109,11 @@ public sealed class DynamicStrikeSelector : IDynamicStrikeSelector
 
         if (inBand.Count == 0)
         {
-            _logger.LogWarning("No liquid strikes in target or fallback delta band for {Underlying}", signal.Underlying);
-            return null;
+            var minD = liquidCandidates.Min(s => Math.Abs(s.Greeks!.Delta));
+            var maxD = liquidCandidates.Max(s => Math.Abs(s.Greeks!.Delta));
+            var msg = $"0/{liquidCandidates.Count} liquid strikes in Δ band [{spec.MinAbsDelta:0.00}..{spec.MaxAbsDelta:0.00}] or fallback [0.48..0.72] (available |Δ|={minD:0.00}..{maxD:0.00})";
+            _logger.LogWarning("{Reason}", msg);
+            return new(null, msg);
         }
 
         var best = inBand
@@ -104,8 +126,10 @@ public sealed class DynamicStrikeSelector : IDynamicStrikeSelector
         var lots = _sizingService.CalculateLots(chosen.LastPrice, spec.HardSlPct, lotSize, signal.IndiaVix);
         if (lots <= 0)
         {
-            _logger.LogWarning("Calculated lots is 0 for {Underlying} {Strike} {OptType} (strict risk cap)", signal.Underlying, chosen.StrikePrice, optType);
-            return null;
+            var riskOneLot = Math.Round(chosen.LastPrice * spec.HardSlPct * lotSize, 2);
+            var msg = $"Calculated lots=0 for {signal.Underlying} {chosen.StrikePrice:0} {optType} (LTP ₹{chosen.LastPrice:0.00}, 1-lot risk ₹{riskOneLot:0.00} exceeds cap)";
+            _logger.LogWarning("{Reason}", msg);
+            return new(null, msg);
         }
 
         var scrip = _scripMaster.GetBySecurityId(chosen.SecurityId);
@@ -114,7 +138,7 @@ public sealed class DynamicStrikeSelector : IDynamicStrikeSelector
 
         var reason = $"{spec.Label}{(usedFallback ? " [Fallback Δ]" : "")} | Δ {chosen.Greeks!.Delta:0.00}, Γ {chosen.Greeks.Gamma:0.0000}, VIX 5D {signal.Vix5DaySlope:+0.00;-0.00;0.00}";
 
-        return new SelectedContract(
+        return new StrikeSelectionResult(new SelectedContract(
             chosen.SecurityId,
             tradingSymbol,
             signal.Underlying,
@@ -139,7 +163,7 @@ public sealed class DynamicStrikeSelector : IDynamicStrikeSelector
             spec.TimeStopTargetPct,
             spec.HardSlPct,
             spec.TargetOneRrRatio,
-            reason);
+            reason), null);
     }
 
     public static decimal ComputeEfficiencyScore(OptionStrikeData strike, decimal atr5m, decimal vix5DaySlope)

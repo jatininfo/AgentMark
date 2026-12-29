@@ -12,19 +12,21 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { PositionsResponse } from '../types';
+import type { OverviewResponse, PositionsResponse } from '../types';
 import { formatInr, formatIstDateTime, formatPct, formatPrice } from '../lib/format';
 import { PriceRangeLadder, RadialGauge, TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   data?: PositionsResponse;
+  overview?: OverviewResponse;
   nowMs: number;
   busyAction: string | null;
   onSquareOff: () => void;
+  onNavigate?: (tab: string) => void;
 }
 
-export const PositionsPage: React.FC<Props> = ({ data, nowMs, busyAction, onSquareOff }) => {
+export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyAction, onSquareOff, onNavigate }) => {
   const open = data?.openPositions ?? [];
   const closed = data?.closedPositions ?? [];
   const stats = data?.stats;
@@ -61,9 +63,39 @@ export const PositionsPage: React.FC<Props> = ({ data, nowMs, busyAction, onSqua
         </div>
 
         {open.length === 0 ? (
-          <div className="empty-state">
+          <div className="empty-state" style={{ gap: 10 }}>
             <TrendingUp size={24} className="muted" />
-            <span>No open positions right now.</span>
+            <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>No open positions right now.</span>
+            <span style={{ fontSize: 12, maxWidth: 660 }}>
+              In <strong>PAPER</strong> mode, approved/auto trades execute locally only (never sent to broker) and track full MTM, realized P&L &amp; trade statistics. In <strong>LIVE</strong> mode, trades execute on DhanHQ after approval.
+            </span>
+            {overview && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center', marginTop: 4 }}>
+                <span className={`badge ${overview.executionMode === 'LIVE' ? 'red' : 'blue'}`}>Mode: {overview.executionMode}</span>
+                {overview.pipelineDiagnostics && (
+                  <>
+                    <span className={`badge ${overview.pipelineDiagnostics.autoExecuteInPaperMode ? 'green' : ''}`}>
+                      Auto Paper: {overview.pipelineDiagnostics.autoExecuteInPaperMode ? 'ON' : 'OFF'}
+                    </span>
+                    <span className={`badge ${overview.pipelineDiagnostics.autoExecuteInLiveMode ? 'red' : ''}`}>
+                      Auto Live: {overview.pipelineDiagnostics.autoExecuteInLiveMode ? 'ON' : 'OFF'}
+                    </span>
+                    <span className="badge amber">Pending Approvals: {overview.activity.pendingProposalsCount}</span>
+                    <span className={`badge ${overview.pipelineDiagnostics.warmupBars >= overview.pipelineDiagnostics.minWarmupBars ? 'green' : 'amber'}`}>
+                      5m Bars: {overview.pipelineDiagnostics.warmupBars}/{overview.pipelineDiagnostics.minWarmupBars}
+                    </span>
+                    <span className={`badge ${overview.pipelineDiagnostics.optionChainSnapshots >= 2 ? 'green' : 'amber'}`}>
+                      OI Snapshots: {overview.pipelineDiagnostics.optionChainSnapshots}/2
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+              {onNavigate && <button className="btn btn-sm" onClick={() => onNavigate('proposals')}>Open Approvals (HITL)</button>}
+              {onNavigate && <button className="btn btn-sm" onClick={() => onNavigate('orders')}>View Signal Gate Logs</button>}
+              {onNavigate && <button className="btn btn-sm" onClick={() => onNavigate('health')}>Execution Settings</button>}
+            </div>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

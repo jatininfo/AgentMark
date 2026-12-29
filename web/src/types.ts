@@ -61,6 +61,18 @@ export interface OverviewResponse {
     winRatePct: number;
     recentProposalStatus: Record<string, number>;
   };
+  pipelineDiagnostics?: {
+    warmupBars: number;
+    minWarmupBars: number;
+    optionChainSnapshots: number;
+    lastOptionChainAtUtc: string | null;
+    totalSignalEvaluations: number;
+    passedSignalsCount: number;
+    signalGateCounts: Record<string, number>;
+    autoExecuteInPaperMode: boolean;
+    autoExecuteInLiveMode: boolean;
+    autoExecuteScannerSignals: boolean;
+  };
   services: {
     aiEnabled: boolean;
     aiModel: string;

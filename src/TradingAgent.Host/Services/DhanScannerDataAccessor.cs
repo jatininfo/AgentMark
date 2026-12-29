@@ -184,12 +184,15 @@ public sealed class DhanScannerDataAccessor : IScannerDataAccessor
             }
         }
 
-        // Daily EOD fallback via official NSE Bhavcopy MCP (up to 5 years, unadjusted for splits/bonuses).
-        if (interval == "1d" && _nseMcp is { IsEnabled: true } && _nseMcpOpt.UseAsFallbackForDhan
-            && !symbol.Equals(_tradingOpt.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase))
+        // Daily EOD fallback via official NSE Bhavcopy MCP (indices & equities — unadjusted for splits/bonuses).
+        if (interval == "1d" && _nseMcp is { IsEnabled: true } && _nseMcpOpt.UseAsFallbackForDhan)
         {
             try
             {
+                if (IsIndexSymbol(symbol))
+                {
+                    return await _nseMcp.GetIndexHistoryAsync(symbol, lookbackDays, todayIst, ct);
+                }
                 return await _nseMcp.GetStockHistoryAsync(symbol, lookbackDays, todayIst, ct);
             }
             catch
@@ -272,6 +275,14 @@ public sealed class DhanScannerDataAccessor : IScannerDataAccessor
 
     public Task SaveSectorsAsync(IReadOnlyList<SectorSnapshot> sectors, CancellationToken ct = default) =>
         _repo.SaveSectorSnapshotsAsync(sectors, ct);
+
+    private bool IsIndexSymbol(string symbol)
+    {
+        var s = symbol.Trim().ToUpperInvariant();
+        return s.Equals(_tradingOpt.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase)
+               || s is "NIFTY" or "NIFTY50" or "NIFTY 50" or "BANKNIFTY" or "NIFTY BANK" or "BANK NIFTY"
+                   or "FINNIFTY" or "MIDCPNIFTY" or "INDIAVIX" or "INDIA VIX";
+    }
 
     private ScripInstrument? FindEquityScrip(string symbol) =>
         _scripMaster.AllInstruments.FirstOrDefault(i =>

@@ -1,7 +1,20 @@
 import React, { useState } from 'react';
-import { Calculator, Play, Plus, Trash2, Trophy } from 'lucide-react';
-import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import type { BacktestRunSummary, RiskAssessment, WatchlistDto, WatchlistItemDto } from '../typesUniversal';
+import { Calculator, Play, Plus, Trash2, TrendingUp, Trophy } from 'lucide-react';
+import {
+  Area,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ComposedChart,
+  Line,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { BacktestRunResult, BacktestRunSummary, RiskAssessment, WatchlistDto, WatchlistItemDto } from '../typesUniversal';
 import { formatInr, formatIstDateTime } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
@@ -11,6 +24,8 @@ interface Props {
   perfItems: WatchlistItemDto[];
   byScanner: Array<{ scannerId: string; count: number; winners: number; avgReturnPct: number }>;
   backtests: BacktestRunSummary[];
+  lastBacktest?: BacktestRunResult | null;
+  runningBacktest?: boolean;
   nowMs: number;
   onCreateWatchlist: (name: string, desc: string) => void;
   onDeleteItem: (watchlistId: string, itemId: string) => void;
@@ -23,6 +38,8 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
   perfItems,
   byScanner,
   backtests,
+  lastBacktest = null,
+  runningBacktest = false,
   nowMs,
   onCreateWatchlist,
   onDeleteItem,
@@ -30,7 +47,7 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
   onRiskCheck,
 }) => {
   const [wlName, setWlName] = useState('');
-  const [btScanner, setBtScanner] = useState('NSE_EOD');
+  const [btScanner, setBtScanner] = useState('VSQUEEZE');
   const [btSymbol, setBtSymbol] = useState('NIFTY');
   const [btDays, setBtDays] = useState(180);
 
@@ -87,7 +104,7 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
             <TimestampBadge utc={new Date(nowMs).toISOString()} nowMs={nowMs} />
           </div>
           {byScanner.length === 0 ? (
-            <div className="empty-state">Add scanner candidates to a watchlist to start tracking live accuracy & NIFTY-relative performance.</div>
+            <div className="empty-state">Add scanner candidates to a watchlist to start tracking live accuracy &amp; NIFTY-relative performance.</div>
           ) : (
             <div style={{ width: '100%', height: 210 }}>
               <ResponsiveContainer width="100%" height="100%">
@@ -162,41 +179,43 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
         }
       </ExpandableCard>
 
-      {/* Backtesting */}
+      {/* Backtesting Controls & History */}
       <ExpandableCard
-        title="Historical Backtester (Zero Look-Ahead Bias)"
-        subtitle="Uses real historical provider candles with brokerage/cost assumptions"
+        title="Strategy & Scanner Backtester (Zero Look-Ahead Bias)"
+        subtitle="Uses real DhanHQ 5m/1d candles or official NSE Bhavcopy MCP 1d fallback with full brokerage/slippage costs"
         actions={
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <select className="input" style={{ width: 150 }} value={btScanner} onChange={(e) => setBtScanner(e.target.value)}>
-              <option value="NSE_EOD">NSE_EOD</option>
-              <option value="RECOVERY_52W">RECOVERY_52W</option>
+            <select className="input" style={{ width: 175 }} value={btScanner} onChange={(e) => setBtScanner(e.target.value)}>
+              <option value="VSQUEEZE">V-Squeeze Strategy</option>
+              <option value="NSE_EOD">NSE_EOD (SMA20 + RVOL)</option>
               <option value="BREAKOUT_MOMENTUM">BREAKOUT_MOMENTUM</option>
+              <option value="RECOVERY_52W">RECOVERY_52W</option>
             </select>
-            <input className="input" style={{ width: 110 }} value={btSymbol} onChange={(e) => setBtSymbol(e.target.value.toUpperCase())} placeholder="Symbol" />
-            <input className="input" style={{ width: 90 }} type="number" value={btDays} onChange={(e) => setBtDays(Number(e.target.value))} />
-            <button className="btn btn-amber btn-sm" onClick={() => onRunBacktest(btScanner, btSymbol, btDays)}>
-              <Play size={12} /> Run Backtest
+            <input className="input" style={{ width: 115 }} value={btSymbol} onChange={(e) => setBtSymbol(e.target.value.toUpperCase())} placeholder="Symbol / NIFTY" />
+            <input className="input" style={{ width: 85 }} type="number" min={40} max={730} value={btDays} onChange={(e) => setBtDays(Number(e.target.value))} />
+            <button className="btn btn-amber btn-sm" disabled={runningBacktest || !btSymbol.trim()} onClick={() => onRunBacktest(btScanner, btSymbol.trim(), btDays)}>
+              <Play size={12} /> {runningBacktest ? 'Running…' : 'Run Backtest'}
             </button>
           </div>
         }
       >
         {() =>
           backtests.length === 0 ? (
-            <div className="empty-state">No backtest runs saved yet.</div>
+            <div className="empty-state">No backtest runs saved yet. Pick a strategy &amp; symbol (e.g. VSQUEEZE + NIFTY or RELIANCE) and click Run Backtest.</div>
           ) : (
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Scanner</th>
+                    <th>Strategy</th>
                     <th>Symbol</th>
                     <th>Range</th>
                     <th className="num">Trades (W/L)</th>
                     <th className="num">Win Rate</th>
                     <th className="num">PF</th>
+                    <th className="num">Expectancy</th>
                     <th className="num">Max DD</th>
-                    <th className="num">Net P&L</th>
+                    <th className="num">Net P&amp;L</th>
                     <th>Run (IST)</th>
                   </tr>
                 </thead>
@@ -209,6 +228,7 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
                       <td className="num mono">{b.totalTrades} ({b.wins}/{b.losses})</td>
                       <td className="num mono">{b.winRatePct.toFixed(1)}%</td>
                       <td className="num mono">{b.profitFactor.toFixed(2)}</td>
+                      <td className={`num mono ${b.expectancyInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(b.expectancyInr, true)}</td>
                       <td className="num mono neg">{formatInr(b.maxDrawdownInr)}</td>
                       <td className={`num mono ${b.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(b.totalNetPnlInr, true)}</td>
                       <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(b.executedAtUtc)}</td>
@@ -220,6 +240,102 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
           )
         }
       </ExpandableCard>
+
+      {/* Detailed Latest Backtest Result: Equity Curve + Trade Ledger */}
+      {lastBacktest?.succeeded && lastBacktest.summary && (
+        <>
+          <div className="card">
+            <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+              <div>
+                <h2 className="card-title"><TrendingUp size={14} className="pos" /> Latest Backtest Equity Curve — {lastBacktest.summary.scannerId} ({lastBacktest.summary.symbol})</h2>
+                <div className="card-subtitle">{lastBacktest.summary.assumptions}</div>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span className="badge blue">Source: {lastBacktest.dataSource ?? 'Unknown'}</span>
+                <span className="badge amber">Interval: {lastBacktest.interval ?? '1d'}</span>
+                <span className="badge">Bars: {lastBacktest.barsEvaluated ?? 0}</span>
+              </div>
+            </div>
+            {(lastBacktest.equityCurve ?? []).length === 0 ? (
+              <div className="empty-state">Strategy found 0 qualifying entries across the evaluated window ({lastBacktest.barsEvaluated ?? 0} bars).</div>
+            ) : (
+              <div style={{ width: '100%', height: 240 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={lastBacktest.equityCurve}>
+                    <CartesianGrid stroke="rgba(148,163,184,0.08)" strokeDasharray="3 3" />
+                    <XAxis dataKey="date" stroke="#64748b" fontSize={10.5} />
+                    <YAxis stroke="#64748b" fontSize={11} />
+                    <ReferenceLine y={0} stroke="#475569" />
+                    <Tooltip
+                      contentStyle={{ background: '#111827', border: '1px solid #334155', borderRadius: 8, fontSize: 12 }}
+                      formatter={(val) => formatInr(Number(val ?? 0), true)}
+                    />
+                    <Bar dataKey="tradeNetPnlInr" name="Trade Net P&L">
+                      {(lastBacktest.equityCurve ?? []).map((pt, idx) => (
+                        <Cell key={idx} fill={pt.tradeNetPnlInr >= 0 ? '#10b981' : '#ef4444'} />
+                      ))}
+                    </Bar>
+                    <Area type="monotone" dataKey="cumulativeNetPnlInr" name="Cumulative Net" stroke="#38bdf8" fill="rgba(56,189,248,0.12)" strokeWidth={2} />
+                    <Line type="monotone" dataKey="drawdownInr" name="Drawdown" stroke="#f97316" strokeWidth={1.5} dot={false} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+
+          <ExpandableCard
+            title={`Backtest Trade-by-Trade Ledger (${lastBacktest.trades?.length ?? 0} trades)`}
+            subtitle={`${lastBacktest.summary.fromDate} → ${lastBacktest.summary.toDate} · Net P&L ${formatInr(lastBacktest.summary.totalNetPnlInr, true)} · Win Rate ${lastBacktest.summary.winRatePct.toFixed(1)}%`}
+          >
+            {() =>
+              (lastBacktest.trades ?? []).length === 0 ? (
+                <div className="empty-state">No simulated trades generated for this run.</div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th className="num">#</th>
+                        <th>Dir</th>
+                        <th>Entry</th>
+                        <th>Exit</th>
+                        <th className="num">Entry ₹</th>
+                        <th className="num">SL ₹</th>
+                        <th className="num">Target ₹</th>
+                        <th className="num">Exit ₹</th>
+                        <th className="num">Qty</th>
+                        <th className="num">Net P&amp;L</th>
+                        <th className="num">R-Mult</th>
+                        <th>Exit Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(lastBacktest.trades ?? []).map((t) => (
+                        <tr key={t.tradeNumber}>
+                          <td className="num mono">{t.tradeNumber}</td>
+                          <td><span className={`badge ${t.direction === 'LONG' ? 'green' : 'red'}`}>{t.direction}</span></td>
+                          <td className="mono" style={{ fontSize: 11 }}>{t.entryDate}</td>
+                          <td className="mono" style={{ fontSize: 11 }}>{t.exitDate}</td>
+                          <td className="num mono">₹{t.entryPrice.toFixed(2)}</td>
+                          <td className="num mono neg">₹{t.stopLoss.toFixed(2)}</td>
+                          <td className="num mono pos">₹{t.targetPrice.toFixed(2)}</td>
+                          <td className="num mono">₹{t.exitPrice.toFixed(2)}</td>
+                          <td className="num mono">{t.quantity}</td>
+                          <td className={`num mono ${t.netPnlInr >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 600 }}>
+                            {formatInr(t.netPnlInr, true)}
+                          </td>
+                          <td className={`num mono ${t.rMultiple >= 0 ? 'pos' : 'neg'}`}>{t.rMultiple >= 0 ? '+' : ''}{t.rMultiple.toFixed(2)}R</td>
+                          <td><span className="badge">{t.exitReason}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            }
+          </ExpandableCard>
+        </>
+      )}
     </div>
   );
 };

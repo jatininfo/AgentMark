@@ -270,6 +270,42 @@ export interface BacktestRunSummary {
   executedAtUtc: string;
 }
 
+export interface BacktestTradeDetail {
+  tradeNumber: number;
+  direction: string;
+  entryDate: string;
+  exitDate: string;
+  entryPrice: number;
+  stopLoss: number;
+  targetPrice: number;
+  exitPrice: number;
+  quantity: number;
+  grossPnlInr: number;
+  costInr: number;
+  netPnlInr: number;
+  rMultiple: number;
+  exitReason: string;
+}
+
+export interface BacktestEquityPoint {
+  date: string;
+  tradeNetPnlInr: number;
+  cumulativeNetPnlInr: number;
+  drawdownInr: number;
+}
+
+export interface BacktestRunResult {
+  succeeded: boolean;
+  error?: string;
+  summary?: BacktestRunSummary;
+  dataSource?: string;
+  interval?: string;
+  barsEvaluated?: number;
+  trades?: BacktestTradeDetail[];
+  equityCurve?: BacktestEquityPoint[];
+  generatedAtUtc: string;
+}
+
 export const enumLabel = (val: string | number | undefined, map: string[]): string => {
   if (val === undefined || val === null) return '—';
   if (typeof val === 'string') return val;

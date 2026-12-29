@@ -72,6 +72,7 @@ public interface INseMcpClient
     Task<IReadOnlyList<NormalizedQuote>> GetBulkQuotesAsync(IReadOnlyCollection<string> symbols, CancellationToken ct = default);
     Task<NormalizedQuote?> GetIndexQuoteAsync(string indexName, CancellationToken ct = default);
     Task<IReadOnlyList<NormalizedCandle>> GetStockHistoryAsync(string symbol, int lookbackDays, DateOnly? endDate = null, CancellationToken ct = default);
+    Task<IReadOnlyList<NormalizedCandle>> GetIndexHistoryAsync(string indexName, int lookbackDays, DateOnly? endDate = null, CancellationToken ct = default);
     Task<MarketBreadthSnapshot?> GetMarketBreadthAsync(DateOnly? date = null, CancellationToken ct = default);
     Task<NseMcpMarketMoodResult?> GetMarketMoodAsync(DateOnly? date = null, CancellationToken ct = default);
     Task<NseMcpMoversResult> GetTopMoversAsync(string source = "live", int limit = 10, DateOnly? date = null, CancellationToken ct = default);

@@ -87,12 +87,15 @@ public static class DashboardEndpoints
             IOptions<StrategyOptions> strategyOpt,
             IOptions<AiOptions> aiOpt,
             IOptions<TelegramOptions> tgOpt,
+            IExecutionSettingsService execSettings,
             IMarketFeedStatus feedStatus,
             IPositionMonitor monitor,
             IPositionRepository positionRepo,
             ITradeProposalRepository proposalRepo,
             IStrategySignalLogRepository signalRepo,
             IDhanScripMasterService scripMaster,
+            ICandleFeed candleFeed,
+            IOptionChainSnapshotStore oiStore,
             IRedisStateService redis,
             IVixProvider vix,
             IClock clock,
@@ -100,8 +103,8 @@ public static class DashboardEndpoints
         {
             var payload = await BuildOverviewAsync(
                 tradingOpt.Value, riskOpt.Value, strategyOpt.Value, aiOpt.Value, tgOpt.Value,
-                feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
-                scripMaster, redis, vix, clock, ct);
+                execSettings.Current, feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
+                scripMaster, candleFeed, oiStore, redis, vix, clock, ct);
             return Results.Ok(payload);
         });
 
@@ -326,14 +329,14 @@ public static class DashboardEndpoints
 
         read.MapGet("/orders", async (
             int? limit,
-            IOptions<TradingOptions> tradingOpt,
+            IExecutionSettingsService execSettings,
             IDhanRestClient dhanRest,
             IOrderAuditRepository auditRepo,
             IClock clock,
             CancellationToken ct) =>
         {
             var nowUtc = clock.UtcNow;
-            var mode = tradingOpt.Value.ExecutionMode;
+            var mode = execSettings.Current.ExecutionMode;
 
             IReadOnlyList<OrderUpdateEvent> brokerOrders = [];
             string? brokerError = null;
@@ -1030,12 +1033,15 @@ public static class DashboardEndpoints
             IOptions<StrategyOptions> strategyOpt,
             IOptions<AiOptions> aiOpt,
             IOptions<TelegramOptions> tgOpt,
+            IExecutionSettingsService execSettings,
             IMarketFeedStatus feedStatus,
             IPositionMonitor monitor,
             IPositionRepository positionRepo,
             ITradeProposalRepository proposalRepo,
             IStrategySignalLogRepository signalRepo,
             IDhanScripMasterService scripMaster,
+            ICandleFeed candleFeed,
+            IOptionChainSnapshotStore oiStore,
             IRedisStateService redis,
             IVixProvider vix,
             IClock clock) =>
@@ -1054,8 +1060,8 @@ public static class DashboardEndpoints
                 {
                     var overview = await BuildOverviewAsync(
                         tradingOpt.Value, riskOpt.Value, strategyOpt.Value, aiOpt.Value, tgOpt.Value,
-                        feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
-                        scripMaster, redis, vix, clock, ct);
+                        execSettings.Current, feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
+                        scripMaster, candleFeed, oiStore, redis, vix, clock, ct);
 
                     var json = JsonSerializer.Serialize(overview, SseJsonOptions);
                     await httpContext.Response.WriteAsync($"event: overview\ndata: {json}\n\n", ct);
@@ -1267,12 +1273,15 @@ public static class DashboardEndpoints
         StrategyOptions sOpt,
         AiOptions aiOpt,
         TelegramOptions tgOpt,
+        ExecutionSettingsSnapshot execCfg,
         IMarketFeedStatus feedStatus,
         IPositionMonitor monitor,
         IPositionRepository positionRepo,
         ITradeProposalRepository proposalRepo,
         IStrategySignalLogRepository signalRepo,
         IDhanScripMasterService scripMaster,
+        ICandleFeed candleFeed,
+        IOptionChainSnapshotStore oiStore,
         IRedisStateService redis,
         IVixProvider vix,
         IClock clock,
@@ -1307,10 +1316,18 @@ public static class DashboardEndpoints
         decimal? futuresLtp = activeFut is not null ? await redis.GetLtpAsync(activeFut.SecurityId, ct) : null;
         decimal? spotLtp = await redis.GetLtpAsync(tOpt.PrimarySpotSecurityId, ct);
 
+        var warmupBars = activeFut is not null ? candleFeed.GetHistory(activeFut.SecurityId, CandleTimeframe.FiveMinutes).Count : 0;
+        var minWarmupBars = Math.Max(sOpt.BollingerPeriod, Math.Max(sOpt.KeltnerPeriod, sOpt.VolumeSmaPeriod)) + sOpt.SqueezeLookbackBars;
+        var latestOiSnap = oiStore.GetLatest(tOpt.PrimaryUnderlying);
+        var oiSnapshotCount = oiStore.GetSnapshotCount(tOpt.PrimaryUnderlying);
+
         var pendingCount = 0;
         DateTime? latestProposalAtUtc = null;
         DateTime? latestSignalAtUtc = null;
         string? latestSignalSummary = null;
+        var totalSignalEvaluations = 0;
+        var passedSignalsCount = 0;
+        var signalGateCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var closedCount = 0;
         var winRatePct = 0m;
         var recentProposalStatus = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -1329,7 +1346,13 @@ public static class DashboardEndpoints
 
         try
         {
-            var recentSignals = await signalRepo.GetRecentAsync(1, ct);
+            var recentSignals = await signalRepo.GetRecentAsync(100, ct);
+            totalSignalEvaluations = recentSignals.Count;
+            passedSignalsCount = recentSignals.Count(s => s.PassedFilters);
+            foreach (var g in recentSignals.GroupBy(s => string.IsNullOrWhiteSpace(s.GateStage) ? (s.PassedFilters ? "PASSED" : "BLOCKED") : s.GateStage.ToUpperInvariant()))
+            {
+                signalGateCounts[g.Key] = g.Count();
+            }
             if (recentSignals.Count > 0)
             {
                 var s = recentSignals[0];
@@ -1363,7 +1386,7 @@ public static class DashboardEndpoints
 
         return new
         {
-            executionMode = tOpt.ExecutionMode.ToString().ToUpperInvariant(),
+            executionMode = execCfg.ExecutionMode.ToString().ToUpperInvariant(),
             isSystemHalted = halted,
             haltReason,
             cooldownActive,
@@ -1423,6 +1446,19 @@ public static class DashboardEndpoints
                 closedTradesCount = closedCount,
                 winRatePct,
                 recentProposalStatus
+            },
+            pipelineDiagnostics = new
+            {
+                warmupBars,
+                minWarmupBars,
+                optionChainSnapshots = oiSnapshotCount,
+                lastOptionChainAtUtc = latestOiSnap?.CapturedAtUtc,
+                totalSignalEvaluations,
+                passedSignalsCount,
+                signalGateCounts,
+                autoExecuteInPaperMode = execCfg.AutoExecuteInPaperMode,
+                autoExecuteInLiveMode = execCfg.AutoExecuteInLiveMode,
+                autoExecuteScannerSignals = execCfg.AutoExecuteScannerSignals
             },
             services = new
             {

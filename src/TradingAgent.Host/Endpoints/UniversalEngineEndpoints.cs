@@ -504,10 +504,20 @@ public static class UniversalEngineEndpoints
 
         write.MapPost("/backtests/run", async (RunBacktestRequest body, BacktestEngineService engine, IClock clock, CancellationToken ct) =>
         {
-            var (summary, error) = await engine.RunAsync(body.ScannerId, body.Symbol, body.LookbackDays, ct);
-            return summary is null
+            var (result, error) = await engine.RunDetailedAsync(body.ScannerId, body.Symbol, body.LookbackDays, ct);
+            return result is null
                 ? Results.Ok(new { succeeded = false, error, generatedAtUtc = clock.UtcNow })
-                : Results.Ok(new { succeeded = true, summary, generatedAtUtc = clock.UtcNow });
+                : Results.Ok(new
+                {
+                    succeeded = true,
+                    summary = result.Summary,
+                    dataSource = result.DataSource,
+                    interval = result.Interval,
+                    barsEvaluated = result.BarsEvaluated,
+                    trades = result.Trades,
+                    equityCurve = result.EquityCurve,
+                    generatedAtUtc = clock.UtcNow
+                });
         });
 
         // --- ADMIN: PROVIDERS & SCANNER CONFIGS ---

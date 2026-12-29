@@ -17,7 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
-import type { FundsResponse, HealthResponse, OverviewResponse } from '../types';
+import type { FundsResponse, HealthResponse, OverviewResponse, ProposalItem } from '../types';
 import {
   formatCompactNumber,
   formatInr,
@@ -48,6 +48,8 @@ interface Props {
   overview: OverviewResponse;
   health?: HealthResponse;
   funds?: FundsResponse;
+  pendingProposals?: ProposalItem[];
+  busyProposalId?: string | null;
   nowMs: number;
   busyAction: string | null;
   onSync: () => void;
@@ -55,6 +57,7 @@ interface Props {
   onSquareOff: () => void;
   onKill: () => void;
   onResume: () => void;
+  onDecision?: (proposalId: string, action: 'approve' | 'half' | 'reject') => void;
   onNavigate: (tab: string) => void;
 }
 
@@ -62,6 +65,8 @@ export const OverviewPage: React.FC<Props> = ({
   overview,
   health,
   funds,
+  pendingProposals = [],
+  busyProposalId = null,
   nowMs,
   busyAction,
   onSync,
@@ -69,6 +74,7 @@ export const OverviewPage: React.FC<Props> = ({
   onSquareOff,
   onKill,
   onResume,
+  onDecision,
   onNavigate,
 }) => {
   const { pnl, risk, vix, feeds, instruments, activity, services } = overview;
@@ -95,8 +101,12 @@ export const OverviewPage: React.FC<Props> = ({
     },
     {
       label: 'V-Squeeze Strategy',
-      status: instruments.scripMasterCount > 0 ? 'healthy' : 'skipped',
-      detail: instruments.activeFutureSymbol ?? 'Waiting scrip sync',
+      status: overview.pipelineDiagnostics
+        ? (overview.pipelineDiagnostics.warmupBars >= overview.pipelineDiagnostics.minWarmupBars && overview.pipelineDiagnostics.optionChainSnapshots >= 2 ? 'healthy' : 'degraded')
+        : (instruments.scripMasterCount > 0 ? 'healthy' : 'skipped'),
+      detail: overview.pipelineDiagnostics
+        ? `Bars ${overview.pipelineDiagnostics.warmupBars}/${overview.pipelineDiagnostics.minWarmupBars} · OI ${overview.pipelineDiagnostics.optionChainSnapshots}/2`
+        : (instruments.activeFutureSymbol ?? 'Waiting scrip sync'),
       ts: activity.latestSignalAtUtc ?? instruments.scripMasterLastSyncedAtUtc,
     },
     {
@@ -160,7 +170,72 @@ export const OverviewPage: React.FC<Props> = ({
         </div>
       )}
 
-      {!overview.isSystemHalted && activity.pendingProposalsCount > 0 && (
+      {!overview.isSystemHalted && pendingProposals.length > 0 && (
+        <div className="card" style={{ borderColor: 'var(--amber-border)' }}>
+          <div className="card-header">
+            <div>
+              <h2 className="card-title"><ClipboardCheck size={14} className="warn" /> Pending Approvals ({pendingProposals.length}) — Synced with Telegram</h2>
+              <div className="card-subtitle">
+                {overview.executionMode === 'LIVE'
+                  ? 'LIVE MODE: Approving sends the order to DhanHQ after PreTradeRiskGate check.'
+                  : 'PAPER MODE: Approving executes locally only (never sent to broker) and tracks full P&L.'}
+              </div>
+            </div>
+            <button className="btn btn-sm" onClick={() => onNavigate('proposals')}>
+              Open Full Queue <ArrowRight size={12} />
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {pendingProposals.slice(0, 5).map((p) => {
+              const remSec = Math.max(0, Math.ceil((new Date(p.expiresAtUtc).getTime() - nowMs) / 1000));
+              const isBusy = busyProposalId === p.proposalId;
+              return (
+                <div
+                  key={p.proposalId}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-default)',
+                  }}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>{p.direction === 'LongCE' ? 'CE / LONG' : 'PE / SHORT'}</span>
+                      <strong className="mono">{p.contract.tradingSymbol}</strong>
+                      <span className="badge blue">{p.lots}L ({p.quantity} qty)</span>
+                      <span className={`badge ${remSec <= 30 ? 'red' : 'amber'}`}>{remSec}s left</span>
+                    </div>
+                    <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      Execute ₹{p.entryPrice.toFixed(2)} · SL <span className="neg">₹{p.hardSlPrice.toFixed(2)}</span> · T1 <span className="pos">₹{p.target1Price.toFixed(2)}</span> · Max Risk {formatInr(p.maxRiskInr)} · AI {p.aiConfidenceScore}/10
+                    </div>
+                  </div>
+                  {onDecision && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button className="btn btn-primary btn-sm" disabled={isBusy || remSec === 0} onClick={() => onDecision(p.proposalId, 'approve')}>
+                        Approve ({p.lots}L)
+                      </button>
+                      <button className="btn btn-amber btn-sm" disabled={isBusy || remSec === 0} onClick={() => onDecision(p.proposalId, 'half')}>
+                        Half ({Math.max(1, Math.floor(p.lots / 2))}L)
+                      </button>
+                      <button className="btn btn-danger btn-sm" disabled={isBusy || remSec === 0} onClick={() => onDecision(p.proposalId, 'reject')}>
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {!overview.isSystemHalted && pendingProposals.length === 0 && activity.pendingProposalsCount > 0 && (
         <div className="banner warn">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <ClipboardCheck size={18} />

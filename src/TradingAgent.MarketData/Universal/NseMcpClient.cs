@@ -347,6 +347,113 @@ public sealed class NseMcpClient : INseMcpClient
         return candles.OrderBy(c => c.StartTimeUtc).ToList();
     }
 
+    public async Task<IReadOnlyList<NormalizedCandle>> GetIndexHistoryAsync(
+        string indexName,
+        int lookbackDays,
+        DateOnly? endDate = null,
+        CancellationToken ct = default)
+    {
+        var normalizedIndex = MapNseIndexName(indexName);
+        if (string.IsNullOrWhiteSpace(normalizedIndex) || !IsEnabled) return [];
+
+        var clampedDays = Math.Clamp(lookbackDays, 5, 1825);
+        var targetStart = (endDate ?? IstTime.TodayIst(_clock.UtcNow)).AddDays(-clampedDays);
+        var cursorEnd = endDate;
+        var seenDates = new HashSet<DateOnly>();
+        var candles = new List<NormalizedCandle>();
+
+        // NSE Bhavcopy MCP get_index_history supports up to 12 months per call.
+        var maxChunks = Math.Clamp((clampedDays / 320) + 2, 1, 8);
+        for (var chunk = 0; chunk < maxChunks; chunk++)
+        {
+            var months = Math.Clamp((int)Math.Ceiling((cursorEnd ?? IstTime.TodayIst(_clock.UtcNow)).DayNumber - targetStart.DayNumber > 0
+                ? ((cursorEnd ?? IstTime.TodayIst(_clock.UtcNow)).DayNumber - targetStart.DayNumber) / 30.0
+                : 3), 1, 12);
+
+            var args = new Dictionary<string, object?>
+            {
+                ["index"] = normalizedIndex,
+                ["months"] = months
+            };
+            if (cursorEnd.HasValue) args["end_date"] = cursorEnd.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            var res = await CallToolAsync(BhavcopyKey, "get_index_history", args, ct);
+            if (!res.Succeeded || !res.Data.HasValue) break;
+
+            var rows = ExtractArray(res.Data.Value, "history", "data", "records", "rows", "candles");
+            if (rows.Count == 0) break;
+
+            DateOnly? earliestInChunk = null;
+            var addedInChunk = 0;
+
+            foreach (var row in rows)
+            {
+                var dateStr = GetString(row, "date", "TIMESTAMP", "tradeDate", "trading_date");
+                if (!TryParseDateOnly(dateStr, out var tradeDate)) continue;
+                if (tradeDate < targetStart || !seenDates.Add(tradeDate)) continue;
+
+                var open = GetDecimal(row, "open", "OPEN");
+                var high = GetDecimal(row, "high", "HIGH");
+                var low = GetDecimal(row, "low", "LOW");
+                var close = GetDecimal(row, "close", "CLOSE", "ltp", "last");
+                if (!close.HasValue || close.Value <= 0m) continue;
+
+                var o = open ?? close.Value;
+                var h = high ?? close.Value;
+                var l = low ?? close.Value;
+                var vol = GetLong(row, "volume", "TOTTRDQTY", "totalTradedVolume") ?? 0L;
+
+                var startUtc = new DateTimeOffset(tradeDate.ToDateTime(new TimeOnly(3, 45)), TimeSpan.Zero);
+                var endUtc = new DateTimeOffset(tradeDate.ToDateTime(new TimeOnly(10, 0)), TimeSpan.Zero);
+
+                candles.Add(new NormalizedCandle(
+                    indexName.Trim().ToUpperInvariant(), normalizedIndex, "1d", startUtc, endUtc, o, h, l, close.Value, vol,
+                    "NSE_MCP_BHAVCOPY", DataQualityStatus.Valid));
+
+                addedInChunk++;
+                if (!earliestInChunk.HasValue || tradeDate < earliestInChunk.Value)
+                {
+                    earliestInChunk = tradeDate;
+                }
+            }
+
+            if (addedInChunk == 0) break;
+
+            var nextEndStr = res.Data.Value.ValueKind == JsonValueKind.Object
+                ? GetString(res.Data.Value, "next_end_date", "nextEndDate")
+                : null;
+            if (TryParseDateOnly(nextEndStr, out var nextEnd) && nextEnd >= targetStart)
+            {
+                cursorEnd = nextEnd;
+                continue;
+            }
+
+            if (earliestInChunk.HasValue && earliestInChunk.Value > targetStart)
+            {
+                cursorEnd = earliestInChunk.Value.AddDays(-1);
+                continue;
+            }
+
+            break;
+        }
+
+        return candles.OrderBy(c => c.StartTimeUtc).ToList();
+    }
+
+    public static string MapNseIndexName(string symbol)
+    {
+        var key = symbol.Trim().ToUpperInvariant();
+        return key switch
+        {
+            "NIFTY" or "NIFTY50" or "NIFTY 50" => "NIFTY 50",
+            "BANKNIFTY" or "NIFTYBANK" or "BANK NIFTY" or "NIFTY BANK" => "NIFTY BANK",
+            "FINNIFTY" or "NIFTY FIN SERVICE" => "NIFTY FIN SERVICE",
+            "MIDCPNIFTY" or "NIFTY MIDCAP SELECT" => "NIFTY MIDCAP SELECT",
+            "INDIAVIX" or "INDIA VIX" or "VIX" => "INDIA VIX",
+            _ => symbol.Trim().ToUpperInvariant()
+        };
+    }
+
     public async Task<MarketBreadthSnapshot?> GetMarketBreadthAsync(DateOnly? date = null, CancellationToken ct = default)
     {
         var args = new Dictionary<string, object?>();
