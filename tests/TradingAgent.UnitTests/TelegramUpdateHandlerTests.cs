@@ -7,6 +7,7 @@ using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
+using TradingAgent.Domain.Universal;
 using TradingAgent.Host.Services;
 using TradingAgent.Host.Workers;
 using TradingAgent.Infrastructure.Telegram;
@@ -89,6 +90,79 @@ public sealed class TelegramUpdateHandlerTests
     }
 
     [Fact]
+    public async Task HandleUpdateAsync_CommandsCoverSignalsPerformanceScannersScanAndIndices()
+    {
+        var now = new DateTime(2026, 12, 29, 4, 30, 0, DateTimeKind.Utc);
+        var h = CreateHarness(now);
+
+        h.Redis.GetLtpAsync("13", Arg.Any<CancellationToken>()).Returns(24600m);
+        h.Redis.GetLtpAsync("25", Arg.Any<CancellationToken>()).Returns(52100m);
+        h.Calendar.IsMarketOpen(Arg.Any<DateTimeOffset>()).Returns(true);
+
+        h.SignalLogRepo.GetRecentAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns([
+                new StrategySignalLogRecord(Guid.NewGuid(), Guid.NewGuid(), "VSqueezeOptionStrategy", "NIFTY", TradeDirection.LongCE, 24610m, 2.1m, 12.9m, -0.4m, true, "PASSED", now, "PASSED", "PAPER"),
+                new StrategySignalLogRecord(Guid.NewGuid(), Guid.NewGuid(), "VSqueezeOptionStrategy", "NIFTY", TradeDirection.ShortPE, 24590m, 1.1m, 12.9m, -0.4m, false, "RVOL < 1.8x", now.AddMinutes(-5), "RVOL", "PAPER")
+            ]);
+
+        h.PositionRepo.GetRecentAsync(Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns([
+                new PositionState(Guid.NewGuid(), Guid.NewGuid(), "NIFTY", "58875", "42528", "NIFTY 24600 CE",
+                    TradeDirection.LongCE, 100m, 65, 0, 65, 24500m, 24520m, 85m, 125m, 0.15m, 15, 0.07m,
+                    now.AddMinutes(-30), null, true, true, true, 1625m, 125m, ExitReason.TargetOnePartial, now.AddMinutes(-10))
+            ]);
+
+        var scannerDef = new ScannerDefinitionInfo("LIVE_INTRADAY", "Live Intraday", "Intraday", "Desc", "1.0", true, "1m", ["Intraday"], true);
+        h.ScannerOrchestrator.GetScanners().Returns([scannerDef]);
+        var runRecord = new ScannerRunRecord(
+            Guid.NewGuid(), "LIVE_INTRADAY", "Live Intraday", new DateOnly(2026, 12, 29), "1.0", "v1",
+            ScannerRunStatus.Completed, 1, 0, now, now, "telegram", "trace1", [],
+            [
+                new ScannerCandidateResult(Guid.NewGuid(), "RELIANCE", "RELIANCE", "LONG", 1300m, 1295m, 1305m, 1280m, 1340m, null, 2.2m,
+                    new SetupScore(82, 0, 70, 75, 80, 80, 90, 0, 82, 80, "Test"), null, CandidateLifecycleStage.Breakout,
+                    "CONFIRMED_TRADE_CANDIDATE", "Breakout", [], [], [], "DhanHQ", DataQualityStatus.Valid, now)
+            ]);
+        h.ScannerOrchestrator.RunScannerAsync("LIVE_INTRADAY", "telegram", null, Arg.Any<CancellationToken>()).Returns(runRecord);
+        h.UniversalRepo.GetScannerRunsAsync(null, 40, Arg.Any<CancellationToken>()).Returns([runRecord]);
+
+        await h.Handler.HandleUpdateAsync(CreateMessageUpdate(OwnerId, "/indices"));
+        await h.Handler.HandleUpdateAsync(CreateMessageUpdate(OwnerId, "/signals"));
+        await h.Handler.HandleUpdateAsync(CreateMessageUpdate(OwnerId, "/performance"));
+        await h.Handler.HandleUpdateAsync(CreateMessageUpdate(OwnerId, "/scanners"));
+        await h.Handler.HandleUpdateAsync(CreateMessageUpdate(OwnerId, "/scan LIVE_INTRADAY"));
+        await h.Handler.HandleUpdateAsync(CreateCallbackUpdate(OwnerId, "SCAN:RUN:LIVE_INTRADAY", messageId: 205));
+
+        await h.Telegram.Received().SendAlertAsync(
+            Arg.Is<string>(s => s.Contains("MARKET SNAPSHOT") && s.Contains("MARKET OPEN")),
+            Arg.Any<CancellationToken>());
+        await h.Telegram.Received().SendAlertAsync(
+            Arg.Is<string>(s => s.Contains("SIGNAL DIAGNOSTICS") && s.Contains("Pass Rate: 50")),
+            Arg.Any<CancellationToken>());
+        await h.Telegram.Received().SendAlertAsync(
+            Arg.Is<string>(s => s.Contains("PERFORMANCE REPORT") && s.Contains("Win Rate: 100.0%")),
+            Arg.Any<CancellationToken>());
+        await h.Telegram.Received(1).SendScannersMessageAsync(
+            Arg.Is<string>(s => s.Contains("MARKET SCANNERS") && s.Contains("LIVE_INTRADAY")),
+            null, Arg.Any<CancellationToken>());
+        await h.ScannerOrchestrator.Received(2).RunScannerAsync("LIVE_INTRADAY", "telegram", null, Arg.Any<CancellationToken>());
+        await h.Telegram.Received(2).SendAlertAsync(
+            Arg.Is<string>(s => s.Contains("SCANNER COMPLETE") && s.Contains("RELIANCE")),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public void SplitMessageChunks_SplitsLongMessagesAtNewlineBoundariesUnderTelegramLimit()
+    {
+        var lines = string.Join('\n', Enumerable.Range(1, 200).Select(i => $"Line {i:000}: sample trading bot status payload"));
+        var chunks = TelegramHitlService.SplitMessageChunks(lines, maxChunkLength: 500);
+
+        Assert.True(chunks.Count > 1);
+        Assert.All(chunks, c => Assert.True(c.Length <= 500));
+        Assert.Contains("Line 001", chunks[0]);
+        Assert.Contains("Line 200", chunks[^1]);
+    }
+
+    [Fact]
     public async Task HandleUpdateAsync_CallbacksAnswerQueryAndDispatchActions()
     {
         var now = new DateTime(2026, 12, 29, 4, 30, 0, DateTimeKind.Utc);
@@ -162,6 +236,12 @@ public sealed class TelegramUpdateHandlerTests
         scripMaster.AllInstruments.Returns(Array.Empty<ScripInstrument>());
         var proposalRepo = Substitute.For<ITradeProposalRepository>();
         var auditRepo = Substitute.For<IOrderAuditRepository>();
+        var positionRepo = Substitute.For<IPositionRepository>();
+        var signalLogRepo = Substitute.For<IStrategySignalLogRepository>();
+        var scannerOrchestrator = Substitute.For<IScannerOrchestrator>();
+        var universalRepo = Substitute.For<IUniversalRepository>();
+        var candleFeed = Substitute.For<ICandleFeed>();
+        var calendar = Substitute.For<ITradingCalendar>();
         var marketSync = Substitute.For<IMarketSyncTrigger>();
 
         var handler = new TelegramUpdateHandler(
@@ -177,13 +257,22 @@ public sealed class TelegramUpdateHandlerTests
             scripMaster,
             proposalRepo,
             auditRepo,
+            positionRepo,
+            signalLogRepo,
+            scannerOrchestrator,
+            universalRepo,
+            candleFeed,
+            calendar,
             marketSync,
             Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper }),
+            Options.Create(new RiskOptions { CapitalInr = 200_000m, BacktestCostPerLotRoundTripInr = 100m }),
             Options.Create(new TelegramOptions { OwnerChatId = OwnerId }),
             clock,
             NullLogger<TelegramUpdateHandler>.Instance);
 
-        return new TestHarness(handler, telegram, orchestrator, killSwitch, health, monitor, redis, dhanRest, proposalRepo, auditRepo, marketSync);
+        return new TestHarness(
+            handler, telegram, orchestrator, killSwitch, health, monitor, redis,
+            dhanRest, proposalRepo, auditRepo, positionRepo, signalLogRepo, scannerOrchestrator, universalRepo, calendar, marketSync);
     }
 
     private sealed record TestHarness(
@@ -197,6 +286,10 @@ public sealed class TelegramUpdateHandlerTests
         IDhanRestClient DhanRest,
         ITradeProposalRepository ProposalRepo,
         IOrderAuditRepository AuditRepo,
+        IPositionRepository PositionRepo,
+        IStrategySignalLogRepository SignalLogRepo,
+        IScannerOrchestrator ScannerOrchestrator,
+        IUniversalRepository UniversalRepo,
+        ITradingCalendar Calendar,
         IMarketSyncTrigger MarketSync);
 }
-

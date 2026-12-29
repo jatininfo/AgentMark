@@ -1,11 +1,13 @@
 using System.Text;
 using Microsoft.Extensions.Options;
 using Telegram.Bot.Types;
+using TradingAgent.Analytics;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
+using TradingAgent.Domain.Universal;
 using TradingAgent.Host.Workers;
 using TradingAgent.Infrastructure.Telegram;
 
@@ -29,8 +31,15 @@ public sealed class TelegramUpdateHandler
     private readonly IDhanScripMasterService _scripMaster;
     private readonly ITradeProposalRepository _proposalRepo;
     private readonly IOrderAuditRepository _auditRepo;
+    private readonly IPositionRepository _positionRepo;
+    private readonly IStrategySignalLogRepository _signalLogRepo;
+    private readonly IScannerOrchestrator _scannerOrchestrator;
+    private readonly IUniversalRepository _universalRepo;
+    private readonly ICandleFeed _candleFeed;
+    private readonly ITradingCalendar _calendar;
     private readonly IMarketSyncTrigger _marketSync;
     private readonly TradingOptions _tradingOptions;
+    private readonly RiskOptions _riskOptions;
     private readonly TelegramOptions _telegramOptions;
     private readonly IClock _clock;
     private readonly ILogger<TelegramUpdateHandler> _logger;
@@ -48,8 +57,15 @@ public sealed class TelegramUpdateHandler
         IDhanScripMasterService scripMaster,
         ITradeProposalRepository proposalRepo,
         IOrderAuditRepository auditRepo,
+        IPositionRepository positionRepo,
+        IStrategySignalLogRepository signalLogRepo,
+        IScannerOrchestrator scannerOrchestrator,
+        IUniversalRepository universalRepo,
+        ICandleFeed candleFeed,
+        ITradingCalendar calendar,
         IMarketSyncTrigger marketSync,
         IOptions<TradingOptions> tradingOptions,
+        IOptions<RiskOptions> riskOptions,
         IOptions<TelegramOptions> telegramOptions,
         IClock clock,
         ILogger<TelegramUpdateHandler> logger)
@@ -66,8 +82,15 @@ public sealed class TelegramUpdateHandler
         _scripMaster = scripMaster;
         _proposalRepo = proposalRepo;
         _auditRepo = auditRepo;
+        _positionRepo = positionRepo;
+        _signalLogRepo = signalLogRepo;
+        _scannerOrchestrator = scannerOrchestrator;
+        _universalRepo = universalRepo;
+        _candleFeed = candleFeed;
+        _calendar = calendar;
         _marketSync = marketSync;
         _tradingOptions = tradingOptions.Value;
+        _riskOptions = riskOptions.Value;
         _telegramOptions = telegramOptions.Value;
         _clock = clock;
         _logger = logger;
@@ -98,6 +121,14 @@ public sealed class TelegramUpdateHandler
 
         var data = callback.Data ?? string.Empty;
         var msgId = callback.Message?.MessageId;
+
+        if (data.StartsWith("SCAN:RUN:", StringComparison.OrdinalIgnoreCase))
+        {
+            var scannerId = data["SCAN:RUN:".Length..].Trim();
+            await _telegram.AnswerCallbackAsync(callback.Id, $"Running {scannerId}...", ct: ct);
+            await RunScannerCommandAsync(scannerId, ct);
+            return;
+        }
 
         switch (data.ToUpperInvariant())
         {
@@ -141,6 +172,30 @@ public sealed class TelegramUpdateHandler
             {
                 await _telegram.AnswerCallbackAsync(callback.Id, "Loading recent proposals...", ct: ct);
                 await SendProposalsAsync(ct);
+                return;
+            }
+            case "SYSTEM:SIGNALS":
+            {
+                await _telegram.AnswerCallbackAsync(callback.Id, "Loading signal diagnostics...", ct: ct);
+                await SendSignalsAsync(ct);
+                return;
+            }
+            case "SYSTEM:PERFORMANCE":
+            {
+                await _telegram.AnswerCallbackAsync(callback.Id, "Evaluating performance...", ct: ct);
+                await SendPerformanceAsync(ct);
+                return;
+            }
+            case "SYSTEM:SCANNERS":
+            {
+                await _telegram.AnswerCallbackAsync(callback.Id, "Refreshing scanners...", ct: ct);
+                await SendScannersAsync(editMessageId: msgId, ct);
+                return;
+            }
+            case "SYSTEM:INDICES":
+            {
+                await _telegram.AnswerCallbackAsync(callback.Id, "Fetching indices...", ct: ct);
+                await SendIndicesAsync(ct);
                 return;
             }
             case "SYSTEM:RESUME":
@@ -224,9 +279,9 @@ public sealed class TelegramUpdateHandler
         var rawText = msg.Text?.Trim() ?? string.Empty;
         if (!rawText.StartsWith('/')) return;
 
-        var cmd = rawText.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries)[0]
-            .Split('@', 2)[0]
-            .ToLowerInvariant();
+        var tokens = rawText.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        var cmd = tokens[0].Split('@', 2)[0].ToLowerInvariant();
+        var arg = tokens.Length > 1 ? tokens[1].Trim() : string.Empty;
 
         switch (cmd)
         {
@@ -243,6 +298,10 @@ public sealed class TelegramUpdateHandler
             case "/status":
                 await SendStatusAsync(editMessageId: null, ct);
                 break;
+            case "/indices":
+            case "/market":
+                await SendIndicesAsync(ct);
+                break;
             case "/positions":
                 await SendPositionsAsync(editMessageId: null, ct);
                 break;
@@ -255,6 +314,19 @@ public sealed class TelegramUpdateHandler
                 break;
             case "/orders":
                 await SendOrdersAsync(ct);
+                break;
+            case "/signals":
+                await SendSignalsAsync(ct);
+                break;
+            case "/performance":
+            case "/pnl":
+                await SendPerformanceAsync(ct);
+                break;
+            case "/scanners":
+                await SendScannersAsync(editMessageId: null, ct);
+                break;
+            case "/scan":
+                await RunScannerCommandAsync(arg, ct);
                 break;
             case "/sync":
             case "/warmup":
@@ -283,10 +355,16 @@ public sealed class TelegramUpdateHandler
             "Monitoring:\n" +
             "• /status — Mode, feeds, positions, P&L & VIX\n" +
             "• /health — Check all 8 dependency connections\n" +
+            "• /indices — NIFTY, BANKNIFTY, Futures & VIX\n" +
             "• /positions — Open positions & live unrealized P&L\n" +
             "• /funds — DhanHQ available margin & balances\n" +
             "• /proposals — Recent 5 trade proposals\n" +
             "• /orders — Today's broker orders / audit log\n\n" +
+            "Analytics & Scanners:\n" +
+            "• /signals — Signal evaluations & gate breakdown\n" +
+            "• /performance — Win rate, profit factor, net P&L & drawdown\n" +
+            "• /scanners — Registered scanners & last run status\n" +
+            "• /scan <id> — Run a scanner on demand\n\n" +
             "Operations & Risk Controls:\n" +
             "• /sync — Refresh Scrip Master, VIX & 5m warm-up\n" +
             "• /squareoff — Close all open positions (with confirm)\n" +
@@ -315,6 +393,7 @@ public sealed class TelegramUpdateHandler
         var text =
             $"📊 STATUS ({_tradingOptions.ExecutionMode})\n" +
             $"Halted: {(halted ? "YES" : "NO")}{(haltReason is null ? "" : $" ({haltReason})")}\n" +
+            $"AutoPaper: {(_tradingOptions.AutoExecuteInPaperMode ? "ON" : "OFF")} | SignalAlerts: {(_tradingOptions.NotifyTelegramOnAllSignals ? "ON" : "OFF")}\n" +
             $"Feed: Market={(_feedStatus.IsMarketFeedConnected ? "UP" : "DOWN")} (last tick: {lastTickIst}) | Orders={(_feedStatus.IsOrderFeedConnected ? "UP" : "DOWN")}\n" +
             $"Scrip Master: {scripSync}\n" +
             $"Open Positions: {_positionMonitor.OpenPositions.Count}\n" +
@@ -324,6 +403,41 @@ public sealed class TelegramUpdateHandler
             $"Updated: {IstTime.ToIst(_clock.UtcNow):HH:mm:ss} IST";
 
         await _telegram.SendStatusMessageAsync(text, halted, editMessageId, ct);
+    }
+
+    private async Task SendIndicesAsync(CancellationToken ct)
+    {
+        var nowUtc = _clock.UtcNow;
+        var nowOffset = new DateTimeOffset(nowUtc, TimeSpan.Zero);
+        var todayIst = IstTime.TodayIst(nowUtc);
+        var isOpen = _calendar.IsMarketOpen(nowOffset);
+        var spotLtp = await _redis.GetLtpAsync(_tradingOptions.PrimarySpotSecurityId, ct);
+        var bnfLtp = await _redis.GetLtpAsync(_tradingOptions.BankNiftySecurityId, ct);
+
+        var fut = _scripMaster.GetCurrentMonthFuture(_tradingOptions.PrimaryUnderlying, todayIst);
+        decimal? futLtp = null;
+        decimal futVwap = 0m;
+        if (fut is not null)
+        {
+            futLtp = await _redis.GetLtpAsync(fut.SecurityId, ct);
+            if (!futLtp.HasValue)
+            {
+                var hist = _candleFeed.GetHistory(fut.SecurityId, CandleTimeframe.FiveMinutes);
+                if (hist.Count > 0) futLtp = hist[^1].Close;
+            }
+            futVwap = _candleFeed.GetSessionVwap(fut.SecurityId);
+        }
+
+        var text =
+            $"📈 MARKET SNAPSHOT — {(isOpen ? "🟢 MARKET OPEN" : "🔴 MARKET CLOSED")}\n" +
+            $"NIFTY 50 Spot: {(spotLtp.HasValue ? $"₹{spotLtp.Value:N2}" : "N/A")}\n" +
+            $"BANK NIFTY: {(bnfLtp.HasValue ? $"₹{bnfLtp.Value:N2}" : "N/A")}\n" +
+            $"{fut?.TradingSymbol ?? "NIFTY FUT"}: {(futLtp.HasValue ? $"₹{futLtp.Value:N2}" : "N/A")}" +
+            $"{(futVwap > 0m ? $" (VWAP: ₹{futVwap:N2})" : "")}\n" +
+            $"India VIX: {_vix.CurrentVix:0.00} (5D: {_vix.Vix5DaySlope:+0.00;-0.00;0.00}, {_vix.RegimeLabel})\n" +
+            $"Time: {IstTime.ToIst(nowUtc):yyyy-MM-dd HH:mm:ss} IST";
+
+        await _telegram.SendAlertAsync(text, ct);
     }
 
     private async Task SendPositionsAsync(long? editMessageId, CancellationToken ct)
@@ -356,6 +470,10 @@ public sealed class TelegramUpdateHandler
             sb.AppendLine($"• {p.TradingSymbol} ({p.Direction})");
             sb.AppendLine($"  Qty: {p.RemainingQuantity} ({lots} lots) | Entry: ₹{p.EntryPrice:0.00} | LTP: ₹{ltp:0.00}");
             sb.AppendLine($"  Unrealized: ₹{uPnl:+0.00;-0.00;0.00} ({retPct:+0.0;-0.0;0.0}%)");
+            if (p.MaxFavorableExcursionPct != 0m || p.MaxAdverseExcursionPct != 0m)
+            {
+                sb.AppendLine($"  MFE: {p.MaxFavorableExcursionPct:+0.0;-0.0;0.0}% | MAE: {p.MaxAdverseExcursionPct:+0.0;-0.0;0.0}%");
+            }
             sb.AppendLine($"  Hard SL: ₹{p.HardSlPrice:0.00}{(p.IsBreakevenMoved ? " [BE]" : "")} | T1: ₹{p.Target1Price:0.00}{(p.IsTarget1Hit ? " [HIT]" : "")}");
             sb.AppendLine($"  Fut SL: {p.StructuralSlFutures:0.00} | Elapsed: {elapsedMins:0.0}/{p.TimeStopMinutes}m");
         }
@@ -466,6 +584,184 @@ public sealed class TelegramUpdateHandler
         await _telegram.SendAlertAsync(auditSb.ToString(), ct);
     }
 
+    private async Task SendSignalsAsync(CancellationToken ct)
+    {
+        var signals = await _signalLogRepo.GetRecentAsync(100, ct);
+        if (signals.Count == 0)
+        {
+            await _telegram.SendAlertAsync("📡 No strategy signal evaluations logged yet.", ct);
+            return;
+        }
+
+        var passed = signals.Count(s => s.PassedFilters);
+        var blocked = signals.Count - passed;
+        var passRate = Math.Round(passed * 100m / signals.Count, 1);
+
+        var gateSummary = signals
+            .GroupBy(s => string.IsNullOrWhiteSpace(s.GateStage) ? (s.PassedFilters ? "PASSED" : "BLOCKED") : s.GateStage.ToUpperInvariant())
+            .OrderByDescending(g => g.Count())
+            .Take(5)
+            .Select(g => $"{g.Key}:{g.Count()}");
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"📡 SIGNAL DIAGNOSTICS (Last {signals.Count})");
+        sb.AppendLine($"Passed: {passed} | Blocked: {blocked} | Pass Rate: {passRate:0.#}%");
+        sb.AppendLine($"Gates: {string.Join(" | ", gateSummary)}");
+
+        foreach (var s in signals.Take(6))
+        {
+            var icon = s.PassedFilters ? "✅" : "🚫";
+            var ist = IstTime.ToIst(s.RecordedAtUtc);
+            var gate = string.IsNullOrWhiteSpace(s.GateStage) ? "-" : s.GateStage;
+            sb.AppendLine();
+            sb.AppendLine($"{icon} [{s.StrategyName}] {s.Underlying} {s.Direction} @ ₹{s.FuturesPrice:0.00}");
+            sb.AppendLine($"   Gate: {gate} | RVOL: {s.Rvol:0.00}x | VIX: {s.Vix:0.00} | {ist:MM-dd HH:mm} IST");
+            if (!string.IsNullOrWhiteSpace(s.OutcomeReason))
+            {
+                sb.AppendLine($"   {Truncate(s.OutcomeReason, 95)}");
+            }
+        }
+
+        await _telegram.SendAlertAsync(sb.ToString(), ct);
+    }
+
+    private async Task SendPerformanceAsync(CancellationToken ct)
+    {
+        var nowUtc = _clock.UtcNow;
+        var positions = await _positionRepo.GetRecentAsync(500, ct);
+        var proposals = await _proposalRepo.GetRecentAsync(500, ct);
+        var signals = await _signalLogRepo.GetRecentAsync(1000, ct);
+
+        var posById = positions.ToDictionary(p => p.PositionId);
+        foreach (var live in _positionMonitor.OpenPositions)
+        {
+            posById[live.PositionId] = live;
+        }
+        var mergedPositions = posById.Values.ToList();
+
+        var liveLtps = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        foreach (var open in mergedPositions.Where(p => !p.IsClosed))
+        {
+            var ltp = await _redis.GetLtpAsync(open.OptionSecurityId, ct);
+            if (ltp.HasValue && ltp.Value > 0m)
+            {
+                liveLtps[open.OptionSecurityId] = ltp.Value;
+            }
+        }
+
+        var report = PerformanceEvaluator.Evaluate(
+            mergedPositions,
+            proposals,
+            signals,
+            liveLtps,
+            _riskOptions.CapitalInr,
+            _riskOptions.BacktestCostPerLotRoundTripInr,
+            nowUtc);
+
+        var o = report.Overall;
+        var pfStr = o.ProfitFactor >= 999m ? "∞" : $"{o.ProfitFactor:0.00}";
+        var sb = new StringBuilder();
+        sb.AppendLine($"📊 PERFORMANCE REPORT ({_tradingOptions.ExecutionMode})");
+        sb.AppendLine($"Trades: {o.TotalTrades} (Closed: {o.ClosedTrades}, Open: {o.OpenTrades})");
+        sb.AppendLine($"W/L/BE: {o.Wins}/{o.Losses}/{o.Breakeven} | Win Rate: {o.WinRatePct:0.0}% | PF: {pfStr}");
+        sb.AppendLine($"Net P&L: ₹{o.TotalNetPnlInr:+0.00;-0.00;0.00} | Unrealized: ₹{o.UnrealizedNetPnlInr:+0.00;-0.00;0.00}");
+        sb.AppendLine($"Expectancy: ₹{o.ExpectancyInr:+0.00;-0.00;0.00} ({o.ExpectancyR:+0.00;-0.00;0.00}R)");
+        sb.AppendLine($"Max Drawdown: ₹{o.MaxDrawdownInr:N0} ({o.MaxDrawdownPct:0.00}%)");
+        sb.AppendLine($"Signals: {o.SignalsPassed}/{o.TotalEvaluations} passed ({o.SignalPassRatePct:0.0}%) | Proposals Filled: {o.ProposalsFilled}/{o.ProposalsTotal}");
+
+        if (report.ByStrategy.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("By Strategy:");
+            foreach (var s in report.ByStrategy.Take(4))
+            {
+                sb.AppendLine($"• {s.StrategyName}: {s.TotalTrades}T | WR {s.WinRatePct:0.#}% | Net ₹{s.TotalNetPnlInr:+0.00;-0.00;0.00}");
+            }
+        }
+
+        await _telegram.SendAlertAsync(sb.ToString(), ct);
+    }
+
+    private async Task SendScannersAsync(long? editMessageId, CancellationToken ct)
+    {
+        var scanners = _scannerOrchestrator.GetScanners();
+        if (scanners.Count == 0)
+        {
+            await _telegram.SendAlertAsync("🔎 No market scanners registered.", ct);
+            return;
+        }
+
+        IReadOnlyList<ScannerRunRecord> recentRuns = [];
+        try
+        {
+            recentRuns = await _universalRepo.GetScannerRunsAsync(limit: 40, ct: ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not load scanner runs from DB for Telegram /scanners");
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"🔎 MARKET SCANNERS ({scanners.Count})");
+        foreach (var def in scanners)
+        {
+            var lastRun = recentRuns.FirstOrDefault(r => r.ScannerId.Equals(def.ScannerId, StringComparison.OrdinalIgnoreCase));
+            var runInfo = lastRun is null
+                ? "no runs yet"
+                : $"{lastRun.Status} ({lastRun.CandidatesFound} found, {IstTime.ToIst(lastRun.CompletedAtUtc.UtcDateTime):MM-dd HH:mm} IST)";
+            sb.AppendLine($"• {(def.Enabled ? "✅" : "⏸️")} {def.ScannerId} [{def.Category}] — {runInfo}");
+        }
+        sb.AppendLine();
+        sb.Append("Tip: /scan <SCANNER_ID> (e.g. /scan LIVE_INTRADAY)");
+
+        await _telegram.SendScannersMessageAsync(sb.ToString(), editMessageId, ct);
+    }
+
+    private async Task RunScannerCommandAsync(string scannerId, CancellationToken ct)
+    {
+        var scanners = _scannerOrchestrator.GetScanners();
+        if (string.IsNullOrWhiteSpace(scannerId))
+        {
+            var ids = string.Join(", ", scanners.Select(s => s.ScannerId));
+            await _telegram.SendAlertAsync($"Usage: /scan <SCANNER_ID>\nAvailable: {ids}", ct);
+            return;
+        }
+
+        var match = scanners.FirstOrDefault(s => s.ScannerId.Equals(scannerId.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            var ids = string.Join(", ", scanners.Select(s => s.ScannerId));
+            await _telegram.SendAlertAsync($"❓ Unknown scanner '{scannerId}'.\nAvailable: {ids}", ct);
+            return;
+        }
+
+        await _telegram.SendAlertAsync($"🔎 Running scanner {match.ScannerId}...", ct);
+        try
+        {
+            var run = await _scannerOrchestrator.RunScannerAsync(match.ScannerId, triggerSource: "telegram", ct: ct);
+            var sb = new StringBuilder();
+            sb.AppendLine($"✅ SCANNER COMPLETE — {run.DisplayName}");
+            sb.AppendLine($"Status: {run.Status} | Found: {run.CandidatesFound} | Rejected: {run.CandidatesRejected}");
+            foreach (var c in run.Candidates.Take(5))
+            {
+                var px = c.ReferencePrice.HasValue ? $" @ ₹{c.ReferencePrice.Value:0.00}" : "";
+                var slT1 = c.StopLoss.HasValue && c.Target1.HasValue ? $" | SL ₹{c.StopLoss.Value:0.00} / T1 ₹{c.Target1.Value:0.00}" : "";
+                sb.AppendLine($"• {c.Symbol} ({c.Direction}){px}{slT1}");
+                sb.AppendLine($"  Score: {c.Score.CombinedScore:0.0} | {c.TradeDecision}");
+            }
+            if (run.Candidates.Count == 0 && run.DataQualityIssues.Count > 0)
+            {
+                sb.AppendLine($"Note: {Truncate(run.DataQualityIssues[0].Reason, 140)}");
+            }
+            await _telegram.SendAlertAsync(sb.ToString(), ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Telegram /scan failed for {ScannerId}", match.ScannerId);
+            await _telegram.SendAlertAsync($"⚠️ Scanner {match.ScannerId} failed: {Truncate(ex.Message)}", ct);
+        }
+    }
+
     private async Task TriggerSyncAsync(CancellationToken ct)
     {
         await _telegram.SendAlertAsync("🔄 Syncing Scrip Master, VIX & 5m Futures warm-up...", ct);
@@ -519,4 +815,3 @@ public sealed class TelegramUpdateHandler
         return msg.Length > maxLen ? msg[..maxLen] + "..." : msg;
     }
 }
-

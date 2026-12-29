@@ -21,6 +21,7 @@ public interface ITelegramBotMessenger : ITelegramHitlService, ITelegramHealthCh
     Task UpdateHealthReportAsync(long messageId, string reportText, CancellationToken ct = default);
     Task SendStatusMessageAsync(string text, bool isHalted, long? editMessageId = null, CancellationToken ct = default);
     Task SendPositionsMessageAsync(string text, bool hasOpenPositions, long? editMessageId = null, CancellationToken ct = default);
+    Task SendScannersMessageAsync(string text, long? editMessageId = null, CancellationToken ct = default);
     Task SendSquareOffPromptAsync(string text, CancellationToken ct = default);
     Task EditPlainMessageAsync(long messageId, string text, CancellationToken ct = default);
     Task AnswerCallbackAsync(string callbackQueryId, string? text = null, bool showAlert = false, CancellationToken ct = default);
@@ -113,7 +114,10 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
 
         try
         {
-            await _botClient.SendMessage(chatId: _options.OwnerChatId, text: message, cancellationToken: ct);
+            foreach (var chunk in SplitMessageChunks(message))
+            {
+                await _botClient.SendMessage(chatId: _options.OwnerChatId, text: chunk, cancellationToken: ct);
+            }
         }
         catch (Exception ex)
         {
@@ -133,16 +137,21 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
                 new BotCommand { Command = "help", Description = "List all commands & usage" },
                 new BotCommand { Command = "status", Description = "Mode, feeds, positions, P&L & VIX" },
                 new BotCommand { Command = "health", Description = "Check system & all dependency health" },
+                new BotCommand { Command = "indices", Description = "NIFTY, BANKNIFTY, Futures & VIX" },
                 new BotCommand { Command = "positions", Description = "Open positions & live unrealized P&L" },
                 new BotCommand { Command = "funds", Description = "DhanHQ margin & available balance" },
                 new BotCommand { Command = "proposals", Description = "Recent 5 trade proposals" },
                 new BotCommand { Command = "orders", Description = "Today's orders & audit log" },
+                new BotCommand { Command = "signals", Description = "Recent signal evaluations & gate funnel" },
+                new BotCommand { Command = "performance", Description = "Win rate, profit factor, net P&L & drawdown" },
+                new BotCommand { Command = "scanners", Description = "List scanners & last run status" },
+                new BotCommand { Command = "scan", Description = "Run a scanner on demand (/scan <id>)" },
                 new BotCommand { Command = "sync", Description = "Sync Scrip Master, VIX & candle warm-up" },
                 new BotCommand { Command = "squareoff", Description = "Square off open positions (with confirm)" },
                 new BotCommand { Command = "kill", Description = "Emergency halt, cancel orders & square off" },
                 new BotCommand { Command = "resume", Description = "Clear halt flag & resume trading" }
             ], cancellationToken: ct);
-            _logger.LogInformation("Registered 12 Telegram bot menu commands");
+            _logger.LogInformation("Registered 17 Telegram bot menu commands");
         }
         catch (Exception ex)
         {
@@ -172,6 +181,14 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
             : SendWithKeyboardAsync(text, keyboard, "positions", ct);
     }
 
+    public Task SendScannersMessageAsync(string text, long? editMessageId = null, CancellationToken ct = default)
+    {
+        var keyboard = BuildScannersKeyboard();
+        return editMessageId.HasValue
+            ? EditOrSendWithKeyboardAsync(editMessageId.Value, text, keyboard, "scanners", ct)
+            : SendWithKeyboardAsync(text, keyboard, "scanners", ct);
+    }
+
     public Task SendSquareOffPromptAsync(string text, CancellationToken ct = default) =>
         SendWithKeyboardAsync(text, BuildSquareOffConfirmKeyboard(), "squareoff prompt", ct);
 
@@ -188,7 +205,7 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
             await _botClient.EditMessageText(
                 chatId: _options.OwnerChatId,
                 messageId: (int)messageId,
-                text: text,
+                text: TruncateForTelegramEdit(text),
                 cancellationToken: ct);
         }
         catch (Exception ex)
@@ -250,11 +267,15 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
 
         try
         {
-            await _botClient.SendMessage(
-                chatId: _options.OwnerChatId,
-                text: text,
-                replyMarkup: keyboard,
-                cancellationToken: ct);
+            var chunks = SplitMessageChunks(text);
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                await _botClient.SendMessage(
+                    chatId: _options.OwnerChatId,
+                    text: chunks[i],
+                    replyMarkup: i == chunks.Count - 1 ? keyboard : null,
+                    cancellationToken: ct);
+            }
         }
         catch (Exception ex)
         {
@@ -267,6 +288,12 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
         if (_botClient is null || _options.OwnerChatId == 0)
         {
             _logger.LogInformation("Telegram {Kind} #{MsgId} update:\n{Text}", kind, messageId, text);
+            return;
+        }
+
+        if (text.Length > 4096)
+        {
+            await SendWithKeyboardAsync(text, keyboard, kind, ct);
             return;
         }
 
@@ -286,6 +313,37 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
         }
     }
 
+    public static IReadOnlyList<string> SplitMessageChunks(string text, int maxChunkLength = 4000)
+    {
+        if (string.IsNullOrEmpty(text)) return [string.Empty];
+        if (text.Length <= maxChunkLength) return [text];
+
+        var chunks = new List<string>();
+        var remaining = text.AsSpan();
+        while (remaining.Length > maxChunkLength)
+        {
+            var slice = remaining[..maxChunkLength];
+            var splitIdx = slice.LastIndexOf('\n');
+            if (splitIdx <= 0)
+            {
+                splitIdx = maxChunkLength;
+            }
+
+            chunks.Add(remaining[..splitIdx].ToString());
+            remaining = remaining[splitIdx..].TrimStart('\n');
+        }
+
+        if (!remaining.IsEmpty)
+        {
+            chunks.Add(remaining.ToString());
+        }
+
+        return chunks;
+    }
+
+    private static string TruncateForTelegramEdit(string text) =>
+        text.Length <= 4096 ? text : text[..4090] + "\n...";
+
     private static InlineKeyboardMarkup BuildHealthKeyboard() => new(
     [
         [
@@ -302,20 +360,40 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
             InlineKeyboardButton.WithCallbackData("Positions", "SYSTEM:POSITIONS"),
             InlineKeyboardButton.WithCallbackData("Funds", "SYSTEM:FUNDS")
         };
-        var row2 = isHalted
+        var row2 = new[]
+        {
+            InlineKeyboardButton.WithCallbackData("Signals", "SYSTEM:SIGNALS"),
+            InlineKeyboardButton.WithCallbackData("Perf", "SYSTEM:PERFORMANCE"),
+            InlineKeyboardButton.WithCallbackData("Scanners", "SYSTEM:SCANNERS")
+        };
+        var row3 = isHalted
             ? new[]
             {
+                InlineKeyboardButton.WithCallbackData("Indices", "SYSTEM:INDICES"),
                 InlineKeyboardButton.WithCallbackData("Health", "HEALTH:SHOW"),
                 InlineKeyboardButton.WithCallbackData("Proposals", "SYSTEM:PROPOSALS"),
                 InlineKeyboardButton.WithCallbackData("Resume", "SYSTEM:RESUME")
             }
             : new[]
             {
+                InlineKeyboardButton.WithCallbackData("Indices", "SYSTEM:INDICES"),
                 InlineKeyboardButton.WithCallbackData("Health", "HEALTH:SHOW"),
                 InlineKeyboardButton.WithCallbackData("Proposals", "SYSTEM:PROPOSALS")
             };
-        return new InlineKeyboardMarkup([row1, row2]);
+        return new InlineKeyboardMarkup([row1, row2, row3]);
     }
+
+    private static InlineKeyboardMarkup BuildScannersKeyboard() => new(
+    [
+        [
+            InlineKeyboardButton.WithCallbackData("Refresh", "SYSTEM:SCANNERS"),
+            InlineKeyboardButton.WithCallbackData("Run LIVE_INTRADAY", "SCAN:RUN:LIVE_INTRADAY")
+        ],
+        [
+            InlineKeyboardButton.WithCallbackData("Run NIFTY_OPTIONS", "SCAN:RUN:NIFTY_OPTIONS"),
+            InlineKeyboardButton.WithCallbackData("Run PRE_MARKET", "SCAN:RUN:PRE_MARKET")
+        ]
+    ]);
 
     private static InlineKeyboardMarkup BuildPositionsKeyboard(bool hasOpenPositions) =>
         hasOpenPositions
