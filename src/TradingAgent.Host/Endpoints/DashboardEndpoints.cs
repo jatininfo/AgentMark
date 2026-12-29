@@ -893,136 +893,8 @@ public static class DashboardEndpoints
             }
         });
 
-        read.MapGet("/config", (
-            IOptions<TradingOptions> tradingOpt,
-            IOptions<RiskOptions> riskOpt,
-            IOptions<StrategyOptions> strategyOpt,
-            IOptions<DhanOptions> dhanOpt,
-            IOptions<TelegramOptions> tgOpt,
-            IOptions<AiOptions> aiOpt,
-            IOptions<InfrastructureOptions> infraOpt,
-            IOptions<DashboardOptions> dashOpt,
-            IClock clock) =>
-        {
-            var t = tradingOpt.Value;
-            var r = riskOpt.Value;
-            var s = strategyOpt.Value;
-            var d = dhanOpt.Value;
-            var tg = tgOpt.Value;
-            var a = aiOpt.Value;
-            var i = infraOpt.Value;
-            var db = dashOpt.Value;
-
-            return Results.Ok(new
-            {
-                trading = new
-                {
-                    executionMode = t.ExecutionMode.ToString().ToUpperInvariant(),
-                    t.PrimaryUnderlying,
-                    t.PrimarySpotSecurityId,
-                    t.PrimarySpotSegment,
-                    t.IndiaVixSecurityId,
-                    t.BankNiftySecurityId,
-                    t.DefaultNiftyLotSize,
-                    t.EnableStockBasket,
-                    t.StockBasketSymbols,
-                    t.ProposalTtlSeconds,
-                    t.OptionChainPollIntervalSeconds,
-                    scripMasterSyncTimeIst = t.ScripMasterSyncTimeIst.ToString("HH:mm"),
-                    tokenHealthCheckTimeIst = t.TokenHealthCheckTimeIst.ToString("HH:mm"),
-                    hardSquareOffTimeIst = t.HardSquareOffTimeIst.ToString("HH:mm"),
-                    t.AutoExecuteInPaperMode,
-                    t.AutoExecuteInLiveMode,
-                    t.AutoExecuteScannerSignals,
-                    t.NotifyTelegramOnAllSignals
-                },
-                risk = new
-                {
-                    r.CapitalInr,
-                    r.MaxRiskPerTradePct,
-                    r.MaxDailyDrawdownPct,
-                    r.MaxSlippagePct,
-                    r.MaxConsecutiveLosses,
-                    r.MaxOpenPositions,
-                    r.SymbolCooldownMinutes,
-                    r.AllowOneLotFloorOverride,
-                    r.BacktestCostPerLotRoundTripInr
-                },
-                strategy = new
-                {
-                    s.Name,
-                    morningWindow = $"{s.MorningWindowStartIst:HH:mm}–{s.MorningWindowEndIst:HH:mm} IST",
-                    afternoonWindow = $"{s.AfternoonWindowStartIst:HH:mm}–{s.AfternoonWindowEndIst:HH:mm} IST",
-                    s.BollingerPeriod,
-                    s.BollingerStdDev,
-                    s.KeltnerPeriod,
-                    s.KeltnerAtrMultiplier,
-                    s.EmaTrendPeriod,
-                    s.EmaRunnerPeriod,
-                    s.VolumeSmaPeriod,
-                    s.AtrPeriod,
-                    s.MinConsecutiveSqueezeBars,
-                    s.SqueezeLookbackBars,
-                    s.LongCandleCloseMinRatio,
-                    s.ShortCandleCloseMaxRatio,
-                    s.MinRvol,
-                    s.ExplosiveRvol,
-                    s.OiAdditionDominanceRatio,
-                    s.OiLookbackMinutes,
-                    s.LowVixThreshold,
-                    s.BlockTradesBelowLowVix,
-                    s.HighVixThreshold,
-                    s.HighVixStopWidenFactor,
-                    s.MinOptionOpenInterest,
-                    s.MaxBidAskSpreadPct
-                },
-                integrations = new
-                {
-                    dhan = new
-                    {
-                        hasCredentials = !string.IsNullOrWhiteSpace(d.ClientId) && !string.IsNullOrWhiteSpace(d.AccessToken),
-                        d.RestBaseUrl,
-                        d.MarketFeedWsUrl,
-                        d.OrderUpdateWsUrl,
-                        d.OrderRateLimitPerSecond,
-                        d.DataRateLimitPerSecond,
-                        d.OptionChainMinIntervalMs,
-                        d.WsHeartbeatWatchdogSeconds,
-                        d.UseStopLossLimitOnOptions,
-                        d.StopLossLimitBufferPct
-                    },
-                    telegram = new
-                    {
-                        configured = !string.IsNullOrWhiteSpace(tg.BotToken) && tg.OwnerChatId != 0,
-                        hasSecretToken = !string.IsNullOrWhiteSpace(tg.SecretToken),
-                        tg.PollingMode,
-                        tg.WebhookPath
-                    },
-                    ai = new
-                    {
-                        a.Enabled,
-                        a.Provider,
-                        a.ModelId,
-                        hasApiKey = !string.IsNullOrWhiteSpace(a.ApiKey),
-                        a.TimeoutSeconds
-                    },
-                    infrastructure = new
-                    {
-                        postgresConfigured = !string.IsNullOrWhiteSpace(i.PostgresConnectionString),
-                        redisConfigured = !string.IsNullOrWhiteSpace(i.RedisConnectionString),
-                        i.AutoMigrateDatabase,
-                        i.ProposalSweeperIntervalSeconds
-                    },
-                    dashboard = new
-                    {
-                        authEnabled = DashboardAuth.IsConfigured(db),
-                        db.RequireAuthForReads,
-                        db.StreamIntervalSeconds
-                    }
-                },
-                generatedAtUtc = clock.UtcNow
-            });
-        });
+        read.MapGet("/config", (IRuntimeConfigService runtimeConfig) =>
+            Results.Ok(runtimeConfig.BuildMaskedConfigResponse()));
 
         // Server-Sent Events (SSE) stream pushing live overview updates with timestamps.
         read.MapGet("/stream", async (
@@ -1241,6 +1113,50 @@ public static class DashboardEndpoints
                 updated.NotifyTelegramOnAllSignals,
                 updated.UpdatedAtUtc,
                 generatedAtUtc = clock.UtcNow
+            });
+        });
+
+        write.MapPut("/config", async (
+            RuntimeConfigPatch body,
+            IRuntimeConfigService runtimeConfig,
+            ITelegramHitlService telegram,
+            CancellationToken ct) =>
+        {
+            var (ok, error, changedSections, dhanCredsChanged) = await runtimeConfig.ApplyPatchAsync(body, ct);
+            if (!ok)
+            {
+                return Results.BadRequest(new { error });
+            }
+
+            if (dhanCredsChanged)
+            {
+                lock (FundsCacheLock)
+                {
+                    _cachedFunds = null;
+                }
+            }
+
+            if (changedSections.Count > 0)
+            {
+                try
+                {
+                    await telegram.SendAlertAsync(
+                        $"⚙️ SETTINGS UPDATED FROM DASHBOARD\nSections: {string.Join(", ", changedSections)}\n" +
+                        (dhanCredsChanged ? "DhanHQ credentials updated — funds cache cleared (run Sync Market Data if needed)." : "Changes are active immediately and persisted in Redis."),
+                        ct);
+                }
+                catch
+                {
+                    // Best-effort notification (token may have just been cleared or not configured yet).
+                }
+            }
+
+            return Results.Ok(new
+            {
+                succeeded = true,
+                changedSections,
+                dhanCredentialsChanged = dhanCredsChanged,
+                config = runtimeConfig.BuildMaskedConfigResponse()
             });
         });
 

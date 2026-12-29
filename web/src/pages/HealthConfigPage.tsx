@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, HeartPulse, RefreshCw, Settings2, ShieldAlert, Wallet, XCircle, AlertTriangle, MinusCircle } from 'lucide-react';
+import { CheckCircle2, HeartPulse, RefreshCw, ShieldAlert, Wallet, XCircle, AlertTriangle, MinusCircle } from 'lucide-react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { ConfigResponse, FundsResponse, HealthResponse } from '../types';
 import { api } from '../lib/api';
 import { formatInr } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
+import { RuntimeConfigEditor } from '../components/RuntimeConfigEditor';
 
 interface ExecutionSettingsDto {
   executionMode: 'PAPER' | 'LIVE' | string;
@@ -35,28 +36,6 @@ const renderStatusIcon = (status: string) => {
 
 const statusColor = (status: string) =>
   status === 'healthy' ? '#10b981' : status === 'unhealthy' ? '#ef4444' : status === 'degraded' ? '#f59e0b' : '#64748b';
-
-const renderConfigSection = (title: string, obj: Record<string, unknown> | undefined) => {
-  if (!obj) return null;
-  return (
-    <div style={{ marginTop: 14 }}>
-      <h3 style={{ margin: '0 0 8px', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-        {title}
-      </h3>
-      <div className="kv-grid">
-        {Object.entries(obj).map(([k, v]) => {
-          const display = Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v ?? '—');
-          return (
-            <div key={k} className="kv-item">
-              <div className="kv-key">{k}</div>
-              <div className="kv-val">{display}</div>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
 
 export const HealthConfigPage: React.FC<Props> = ({
   health,
@@ -346,32 +325,8 @@ export const HealthConfigPage: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Masked Runtime Configuration */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title"><Settings2 size={14} className="info" /> Runtime Configuration (Read-Only, Secrets Masked)</h2>
-            <div className="card-subtitle">Active non-sensitive settings loaded from appsettings & environment variables</div>
-          </div>
-          <TimestampBadge utc={config?.generatedAtUtc} nowMs={nowMs} prefix="Loaded" />
-        </div>
-        {config ? (
-          <>
-            {renderConfigSection('Trading & Schedule', config.trading)}
-            {renderConfigSection('Risk & Sizing Guardrails', config.risk)}
-            {renderConfigSection('V-Squeeze Strategy Parameters', config.strategy)}
-            {renderConfigSection('DhanHQ Integration (Masked)', config.integrations.dhan)}
-            {renderConfigSection('Telegram HITL (Masked)', config.integrations.telegram)}
-            {renderConfigSection('AI Enrichment (Masked)', config.integrations.ai)}
-            {renderConfigSection('Infrastructure & Dashboard', {
-              ...config.integrations.infrastructure,
-              ...Object.fromEntries(Object.entries(config.integrations.dashboard).map(([k, v]) => [`dashboard_${k}`, v])),
-            })}
-          </>
-        ) : (
-          <div className="empty-state">Loading runtime configuration…</div>
-        )}
-      </div>
+      {/* Editable Runtime Configuration (Only Secrets Masked) */}
+      <RuntimeConfigEditor config={config} nowMs={nowMs} />
     </div>
   );
 };

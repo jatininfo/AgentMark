@@ -62,7 +62,7 @@ public sealed class RiskOptions
     public decimal MaxDailyDrawdownPct { get; set; } = 0.04m;
     public decimal MaxSlippagePct { get; set; } = 0.03m;
     public int MaxConsecutiveLosses { get; set; } = 2;
-    public int MaxOpenPositions { get; set; } = 1;
+    public int MaxOpenPositions { get; set; } = 5;
     public int SymbolCooldownMinutes { get; set; } = 30;
     public bool AllowOneLotFloorOverride { get; set; } = true;
     public decimal BacktestCostPerLotRoundTripInr { get; set; } = 100m;

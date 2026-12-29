@@ -201,6 +201,27 @@ builder.Services.AddSingleton<IExecutionSettingsService>(sp =>
         async _ => (string?)await mux.GetDatabase().StringGetAsync(key),
         async (json, _) => await mux.GetDatabase().StringSetAsync(key, json));
 });
+builder.Services.AddSingleton<IRuntimeConfigService>(sp =>
+{
+    var mux = sp.GetRequiredService<StackExchange.Redis.IConnectionMultiplexer>();
+    const string cfgKey = "agentmark:runtime_config";
+    return new RuntimeConfigService(
+        sp.GetRequiredService<IOptions<TradingOptions>>(),
+        sp.GetRequiredService<IOptions<RiskOptions>>(),
+        sp.GetRequiredService<IOptions<StrategyOptions>>(),
+        sp.GetRequiredService<IOptions<DhanOptions>>(),
+        sp.GetRequiredService<IOptions<TelegramOptions>>(),
+        sp.GetRequiredService<IOptions<AiOptions>>(),
+        sp.GetRequiredService<IOptions<DashboardOptions>>(),
+        sp.GetRequiredService<IOptions<NseMcpOptions>>(),
+        sp.GetRequiredService<IOptions<UniversalEngineOptions>>(),
+        sp.GetRequiredService<IOptions<InfrastructureOptions>>(),
+        sp.GetRequiredService<IExecutionSettingsService>(),
+        sp.GetRequiredService<IClock>(),
+        sp.GetRequiredService<ILogger<RuntimeConfigService>>(),
+        async _ => (string?)await mux.GetDatabase().StringGetAsync(cfgKey),
+        async (json, _) => await mux.GetDatabase().StringSetAsync(cfgKey, json));
+});
 builder.Services.AddSingleton<PositionSizingService>();
 builder.Services.AddSingleton<IDynamicStrikeSelector, DynamicStrikeSelector>();
 builder.Services.AddSingleton<PaperExecutionAdapter>();
@@ -447,7 +468,15 @@ app.MapUniversalEngineEndpoints();
 app.MapNseMcpEndpoints();
 app.MapHub<MarketHub>("/hubs/market");
 
-// Restore runtime execution settings persisted in Redis (if any).
+// Restore runtime configuration & execution settings persisted in Redis (if any).
+try
+{
+    await app.Services.GetRequiredService<IRuntimeConfigService>().LoadAsync();
+}
+catch (Exception ex)
+{
+    app.Logger.LogWarning(ex, "Skipped loading persisted runtime config from Redis");
+}
 try
 {
     await app.Services.GetRequiredService<IExecutionSettingsService>().LoadAsync();

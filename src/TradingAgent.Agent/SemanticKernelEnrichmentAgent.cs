@@ -25,7 +25,9 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
     private readonly IMarketContextProvider _marketContextProvider;
     private readonly INewsContextProvider _newsProvider;
     private readonly ILogger<SemanticKernelEnrichmentAgent> _logger;
-    private readonly Kernel? _kernel;
+    private readonly object _kernelLock = new();
+    private string _cachedKernelSignature = string.Empty;
+    private Kernel? _cachedKernel;
 
     public SemanticKernelEnrichmentAgent(
         IOptions<AiOptions> options,
@@ -39,16 +41,32 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
         _marketContextProvider = marketContextProvider;
         _newsProvider = newsProvider;
         _logger = logger;
+    }
 
-        if (_options.Enabled && !string.IsNullOrWhiteSpace(_options.ApiKey))
+    private Kernel? GetOrCreateKernel()
+    {
+        if (!_options.Enabled || string.IsNullOrWhiteSpace(_options.ApiKey))
         {
-            _kernel = BuildKernel();
+            return null;
+        }
+
+        var sig = $"{_options.Provider}|{_options.ModelId}|{_options.Endpoint}|{_options.ApiKey}";
+        lock (_kernelLock)
+        {
+            if (_cachedKernel is not null && string.Equals(_cachedKernelSignature, sig, StringComparison.Ordinal))
+            {
+                return _cachedKernel;
+            }
+            _cachedKernel = BuildKernel();
+            _cachedKernelSignature = sig;
+            return _cachedKernel;
         }
     }
 
     public async Task<AiEnrichmentResult> EnrichAsync(SignalEvent signal, SelectedContract contract, CancellationToken ct = default)
     {
-        if (!_options.Enabled || _kernel is null)
+        var kernel = GetOrCreateKernel();
+        if (kernel is null)
         {
             return BuildDeterministicFallback(signal, contract, "AI enrichment disabled or API key not configured");
         }
@@ -58,7 +76,7 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
 
         try
         {
-            var chat = _kernel.GetRequiredService<IChatCompletionService>();
+            var chat = kernel.GetRequiredService<IChatCompletionService>();
             var history = new ChatHistory();
             history.AddSystemMessage("""
                 You are a quantitative NSE options risk analyst reviewing a deterministic trade setup.
@@ -105,7 +123,7 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
                 FunctionChoiceBehavior = FunctionChoiceBehavior.Auto()
             };
 
-            var response = await chat.GetChatMessageContentAsync(history, executionSettings, _kernel, timeoutCts.Token);
+            var response = await chat.GetChatMessageContentAsync(history, executionSettings, kernel, timeoutCts.Token);
             var parsed = ParseStructuredResponse(response.Content);
             if (parsed is not null)
             {

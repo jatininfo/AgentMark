@@ -34,10 +34,13 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
 {
     private readonly TelegramOptions _options;
     private readonly RiskOptions _riskOptions;
-    private readonly ITelegramBotClient? _botClient;
+    private readonly object _clientLock = new();
+    private string _cachedBotToken = string.Empty;
+    private ITelegramBotClient? _cachedBotClient;
+    private ITelegramBotClient? _botClient => GetBotClient();
     private readonly ILogger<TelegramHitlService> _logger;
 
-    public bool IsPollingConfigured => _botClient is not null;
+    public bool IsPollingConfigured => GetBotClient() is not null;
     public long OwnerChatId => _options.OwnerChatId;
 
     public TelegramHitlService(
@@ -48,10 +51,30 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
         _options = options.Value;
         _riskOptions = riskOptions?.Value ?? new RiskOptions();
         _logger = logger;
+    }
 
-        if (!string.IsNullOrWhiteSpace(_options.BotToken))
+    private ITelegramBotClient? GetBotClient()
+    {
+        var token = _options.BotToken?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(token))
         {
-            _botClient = new TelegramBotClient(_options.BotToken);
+            lock (_clientLock)
+            {
+                _cachedBotToken = string.Empty;
+                _cachedBotClient = null;
+                return null;
+            }
+        }
+
+        lock (_clientLock)
+        {
+            if (_cachedBotClient is not null && string.Equals(_cachedBotToken, token, StringComparison.Ordinal))
+            {
+                return _cachedBotClient;
+            }
+            _cachedBotToken = token;
+            _cachedBotClient = new TelegramBotClient(token);
+            return _cachedBotClient;
         }
     }
 
