@@ -629,16 +629,32 @@ public static class DashboardEndpoints
 
             var totalCallOi = snapshot.Strikes.Where(s => s.OptionType == OptionType.Call).Sum(s => s.OpenInterest);
             var totalPutOi = snapshot.Strikes.Where(s => s.OptionType == OptionType.Put).Sum(s => s.OpenInterest);
+            var totalCallOiChg = snapshot.Strikes.Where(s => s.OptionType == OptionType.Call).Sum(s => s.OpenInterest - s.PreviousOpenInterest);
+            var totalPutOiChg = snapshot.Strikes.Where(s => s.OptionType == OptionType.Put).Sum(s => s.OpenInterest - s.PreviousOpenInterest);
             var totalCallVol = snapshot.Strikes.Where(s => s.OptionType == OptionType.Call).Sum(s => s.Volume);
             var totalPutVol = snapshot.Strikes.Where(s => s.OptionType == OptionType.Put).Sum(s => s.Volume);
             var pcrOi = totalCallOi > 0 ? Math.Round((decimal)totalPutOi / totalCallOi, 2) : 0m;
             var pcrVol = totalCallVol > 0 ? Math.Round((decimal)totalPutVol / totalCallVol, 2) : 0m;
+            var pcrSentiment = pcrOi >= 1.2m ? "Bullish" : pcrOi <= 0.8m && pcrOi > 0 ? "Bearish" : "Neutral";
             var maxPain = ComputeMaxPainStrike(snapshot.Strikes);
+            var maxPainDist = Math.Round(maxPain - snapshot.UnderlyingLastPrice, 1);
+
+            var maxCall = snapshot.Strikes.Where(s => s.OptionType == OptionType.Call).OrderByDescending(s => s.OpenInterest).FirstOrDefault();
+            var maxPut = snapshot.Strikes.Where(s => s.OptionType == OptionType.Put).OrderByDescending(s => s.OpenInterest).FirstOrDefault();
+            var topCallChg = snapshot.Strikes.Where(s => s.OptionType == OptionType.Call).OrderByDescending(s => Math.Abs(s.OpenInterest - s.PreviousOpenInterest)).FirstOrDefault();
+            var topPutChg = snapshot.Strikes.Where(s => s.OptionType == OptionType.Put).OrderByDescending(s => Math.Abs(s.OpenInterest - s.PreviousOpenInterest)).FirstOrDefault();
+
             var atmCe = snapshot.FindStrike(atm, OptionType.Call);
             var atmPe = snapshot.FindStrike(atm, OptionType.Put);
             var atmIv = atmCe is not null && atmPe is not null
                 ? Math.Round((atmCe.ImpliedVolatility + atmPe.ImpliedVolatility) / 2m, 2)
                 : atmCe?.ImpliedVolatility ?? atmPe?.ImpliedVolatility ?? 0m;
+            var atmStraddle = Math.Round((atmCe?.LastPrice ?? 0m) + (atmPe?.LastPrice ?? 0m), 2);
+            var expectedMovePct = snapshot.UnderlyingLastPrice > 0m
+                ? Math.Round(atmStraddle / snapshot.UnderlyingLastPrice * 100m, 2)
+                : 0m;
+            var lowerBreakeven = Math.Round(atm - atmStraddle, 1);
+            var upperBreakeven = Math.Round(atm + atmStraddle, 1);
 
             return Results.Ok(new
             {
@@ -648,13 +664,29 @@ public static class DashboardEndpoints
                 snapshot.UnderlyingLastPrice,
                 atmStrike = atm,
                 maxPainStrike = maxPain,
+                maxPainDistancePts = maxPainDist,
+                maxCallOiStrike = maxCall?.StrikePrice,
+                maxCallOi = maxCall?.OpenInterest ?? 0,
+                maxPutOiStrike = maxPut?.StrikePrice,
+                maxPutOi = maxPut?.OpenInterest ?? 0,
+                topCallOiChgStrike = topCallChg?.StrikePrice,
+                topCallOiChg = topCallChg is null ? 0 : topCallChg.OpenInterest - topCallChg.PreviousOpenInterest,
+                topPutOiChgStrike = topPutChg?.StrikePrice,
+                topPutOiChg = topPutChg is null ? 0 : topPutChg.OpenInterest - topPutChg.PreviousOpenInterest,
                 atmIv,
+                atmStraddlePrice = atmStraddle,
+                expectedMovePct,
+                lowerBreakeven,
+                upperBreakeven,
                 totalCallOi,
                 totalPutOi,
+                totalCallOiChange = totalCallOiChg,
+                totalPutOiChange = totalPutOiChg,
                 totalCallVol,
                 totalPutVol,
                 pcrOi,
                 pcrVolume = pcrVol,
+                pcrSentiment,
                 oiCatalystCe = new { oiCe.IsCatalystPresent, oiCe.CallOiChange15m, oiCe.PutOiChange15m, oiCe.Reason },
                 oiCatalystPe = new { oiPe.IsCatalystPresent, oiPe.CallOiChange15m, oiPe.PutOiChange15m, oiPe.Reason },
                 capturedAtUtc = snapshot.CapturedAtUtc,
@@ -774,7 +806,9 @@ public static class DashboardEndpoints
                     t.OptionChainPollIntervalSeconds,
                     scripMasterSyncTimeIst = t.ScripMasterSyncTimeIst.ToString("HH:mm"),
                     tokenHealthCheckTimeIst = t.TokenHealthCheckTimeIst.ToString("HH:mm"),
-                    hardSquareOffTimeIst = t.HardSquareOffTimeIst.ToString("HH:mm")
+                    hardSquareOffTimeIst = t.HardSquareOffTimeIst.ToString("HH:mm"),
+                    t.AutoExecuteInPaperMode,
+                    t.NotifyTelegramOnAllSignals
                 },
                 risk = new
                 {

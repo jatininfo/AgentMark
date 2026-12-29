@@ -1026,3 +1026,100 @@ table.data-table tbody tr.maxpain-row td.strike-cell {
     padding: 10px 14px;
   }
 }
+
+/* Fullscreen Expandable Card */
+.card-fullscreen {
+  position: fixed !important;
+  inset: 14px !important;
+  z-index: 90 !important;
+  display: flex;
+  flex-direction: column;
+  max-width: none !important;
+  max-height: none !important;
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  box-shadow: var(--shadow-modal) !important;
+  overflow: hidden;
+  padding: 18px 22px !important;
+}
+
+.card-fullscreen-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.fullscreen-btn {
+  color: var(--text-secondary);
+}
+
+/* Option Chain Inline OI Bars & Key Levels */
+.oi-cell {
+  position: relative;
+  min-width: 112px;
+}
+
+.oi-bar-bg {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 3px;
+  pointer-events: none;
+  opacity: 0.22;
+}
+
+.oi-bar-bg.call {
+  right: 4px;
+  background: var(--red);
+}
+
+.oi-bar-bg.put {
+  left: 4px;
+  background: var(--green);
+}
+
+.oi-cell-text {
+  position: relative;
+  z-index: 1;
+}
+
+.range-track {
+  position: relative;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, hsla(156, 72%, 44%, 0.35) 0%, hsla(215, 18%, 35%, 0.3) 50%, hsla(0, 78%, 58%, 0.35) 100%);
+  border: 1px solid var(--border-subtle);
+  margin: 12px 0 8px;
+}
+
+.range-pin {
+  position: absolute;
+  top: -5px;
+  width: 3px;
+  height: 22px;
+  border-radius: 2px;
+  transform: translateX(-50%);
+}
+
+.range-legend {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.strike-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.strike-badge.res { background: var(--red-soft); color: var(--red); border: 1px solid var(--red-border); }
+.strike-badge.sup { background: var(--green-soft); color: var(--green); border: 1px solid var(--green-border); }
+.strike-badge.mp { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
+

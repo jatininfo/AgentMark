@@ -15,6 +15,7 @@ import {
 import type { PositionsResponse } from '../types';
 import { formatInr, formatIstDateTime, formatPct, formatPrice } from '../lib/format';
 import { PriceRangeLadder, RadialGauge, TimestampBadge } from '../components/Infographics';
+import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   data?: PositionsResponse;
@@ -216,53 +217,52 @@ export const PositionsPage: React.FC<Props> = ({ data, nowMs, busyAction, onSqua
       </div>
 
       {/* Closed Positions Table */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Closed Positions History ({closed.length})</h2>
-            <div className="card-subtitle">Complete trade log with exit reasons, duration & IST timestamps</div>
-          </div>
-          <TimestampBadge utc={data?.generatedAtUtc} nowMs={nowMs} />
-        </div>
-        {closed.length === 0 ? (
-          <div className="empty-state">No closed positions recorded yet.</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Dir</th>
-                  <th className="num">Qty</th>
-                  <th className="num">Entry → Exit</th>
-                  <th className="num">Realized P&L</th>
-                  <th>Exit Reason</th>
-                  <th className="num">Duration</th>
-                  <th>Opened (IST)</th>
-                  <th>Closed (IST)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {closed.map((p) => (
-                  <tr key={p.positionId}>
-                    <td className="mono" style={{ color: 'var(--text-primary)' }}>{p.tradingSymbol}</td>
-                    <td><span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>{p.direction === 'LongCE' ? 'CE' : 'PE'}</span></td>
-                    <td className="num mono">{p.initialQuantity}</td>
-                    <td className="num mono">₹{p.entryPrice.toFixed(2)} → {p.exitPrice !== null ? `₹${p.exitPrice.toFixed(2)}` : '—'}</td>
-                    <td className={`num mono ${p.realizedPnlInr >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 600 }}>
-                      {formatInr(p.realizedPnlInr, true)}
-                    </td>
-                    <td><span className="badge">{p.exitReason}</span></td>
-                    <td className="num mono">{p.durationMinutes !== null ? `${p.durationMinutes.toFixed(1)}m` : '—'}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.openedAtUtc)}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.closedAtUtc)}</td>
+      <ExpandableCard
+        title={`Closed Positions History (${closed.length})`}
+        subtitle="Complete trade log with exit reasons, duration & IST timestamps"
+        actions={<TimestampBadge utc={data?.generatedAtUtc} nowMs={nowMs} />}
+      >
+        {() =>
+          closed.length === 0 ? (
+            <div className="empty-state">No closed positions recorded yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Dir</th>
+                    <th className="num">Qty</th>
+                    <th className="num">Entry → Exit</th>
+                    <th className="num">Realized P&L</th>
+                    <th>Exit Reason</th>
+                    <th className="num">Duration</th>
+                    <th>Opened (IST)</th>
+                    <th>Closed (IST)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {closed.map((p) => (
+                    <tr key={p.positionId}>
+                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{p.tradingSymbol}</td>
+                      <td><span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>{p.direction === 'LongCE' ? 'CE' : 'PE'}</span></td>
+                      <td className="num mono">{p.initialQuantity}</td>
+                      <td className="num mono">₹{p.entryPrice.toFixed(2)} → {p.exitPrice !== null ? `₹${p.exitPrice.toFixed(2)}` : '—'}</td>
+                      <td className={`num mono ${p.realizedPnlInr >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 600 }}>
+                        {formatInr(p.realizedPnlInr, true)}
+                      </td>
+                      <td><span className="badge">{p.exitReason}</span></td>
+                      <td className="num mono">{p.durationMinutes !== null ? `${p.durationMinutes.toFixed(1)}m` : '—'}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.openedAtUtc)}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.closedAtUtc)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </ExpandableCard>
     </div>
   );
 };

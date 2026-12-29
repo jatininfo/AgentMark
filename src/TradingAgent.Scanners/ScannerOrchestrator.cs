@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Time;
 using TradingAgent.Domain.Universal;
@@ -13,11 +16,15 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
     private readonly ConcurrentDictionary<string, bool> _enabledOverrides = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _activeRuns = new();
     private readonly ConcurrentDictionary<string, byte> _runningScannerIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (string Signature, DateTimeOffset SentAtUtc)> _lastTelegramAlerts = new(StringComparer.OrdinalIgnoreCase);
     private readonly IUniversalRepository _repo;
     private readonly ITradingCalendar _calendar;
     private readonly IMarketRealtimePublisher _publisher;
     private readonly IClock _clock;
     private readonly ILogger<ScannerOrchestrator> _logger;
+    private readonly ITelegramHitlService? _telegram;
+    private readonly UniversalEngineOptions _engineOptions;
+    private readonly TradingOptions _tradingOptions;
 
     public ScannerOrchestrator(
         IEnumerable<IScanner> scanners,
@@ -25,7 +32,10 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         ITradingCalendar calendar,
         IMarketRealtimePublisher publisher,
         IClock clock,
-        ILogger<ScannerOrchestrator> logger)
+        ILogger<ScannerOrchestrator> logger,
+        ITelegramHitlService? telegram = null,
+        IOptions<UniversalEngineOptions>? engineOptions = null,
+        IOptions<TradingOptions>? tradingOptions = null)
     {
         _scanners = scanners.ToDictionary(s => s.Definition.ScannerId, StringComparer.OrdinalIgnoreCase);
         _repo = repo;
@@ -33,6 +43,9 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         _publisher = publisher;
         _clock = clock;
         _logger = logger;
+        _telegram = telegram;
+        _engineOptions = engineOptions?.Value ?? new UniversalEngineOptions();
+        _tradingOptions = tradingOptions?.Value ?? new TradingOptions();
     }
 
     public IReadOnlyList<ScannerDefinitionInfo> GetScanners() =>
@@ -135,6 +148,8 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
                 completedAtUtc = record.CompletedAtUtc
             }, CancellationToken.None);
 
+            await NotifyTelegramIfSignalsAsync(record, CancellationToken.None);
+
             return record;
         }
         catch (OperationCanceledException)
@@ -162,6 +177,58 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         {
             _activeRuns.TryRemove(runId, out _);
             _runningScannerIds.TryRemove(scannerId, out _);
+        }
+    }
+
+    private async Task NotifyTelegramIfSignalsAsync(ScannerRunRecord record, CancellationToken ct)
+    {
+        if (_telegram is null || !_engineOptions.NotifyTelegramOnScannerSignals || record.CandidatesFound <= 0)
+        {
+            return;
+        }
+
+        // Deduplicate identical scheduled alerts within cooldown window (manual runs always send).
+        var signature = string.Join(",", record.Candidates.Take(5).Select(c => $"{c.Symbol}:{c.Direction}:{c.TradeDecision}"));
+        var now = new DateTimeOffset(_clock.UtcNow, TimeSpan.Zero);
+        if (record.TriggerSource.Equals("scheduled", StringComparison.OrdinalIgnoreCase)
+            && _lastTelegramAlerts.TryGetValue(record.ScannerId, out var prev)
+            && prev.Signature == signature
+            && (now - prev.SentAtUtc).TotalSeconds < Math.Max(30, _engineOptions.ScannerTelegramCooldownSeconds))
+        {
+            return;
+        }
+
+        _lastTelegramAlerts[record.ScannerId] = (signature, now);
+
+        var ist = IstTime.ToIst(record.CompletedAtUtc.UtcDateTime);
+        var sb = new StringBuilder();
+        sb.AppendLine($"🔎 SCANNER SIGNAL — {record.DisplayName}");
+        sb.AppendLine($"Mode: {_tradingOptions.ExecutionMode} (recs only) | Status: {record.Status} | {ist:MM-dd HH:mm:ss} IST");
+        sb.AppendLine($"Found: {record.CandidatesFound} | Rejected: {record.CandidatesRejected}");
+        sb.AppendLine();
+
+        foreach (var c in record.Candidates.Take(5))
+        {
+            var px = c.ReferencePrice.HasValue ? $" @ ₹{c.ReferencePrice.Value:0.00}" : string.Empty;
+            var targets = c.StopLoss.HasValue && c.Target1.HasValue
+                ? $" | SL ₹{c.StopLoss.Value:0.00} / T1 ₹{c.Target1.Value:0.00}"
+                : string.Empty;
+            sb.AppendLine($"• {c.Symbol} ({c.Direction}){px}{targets}");
+            sb.AppendLine($"  Score: {c.Score.CombinedScore:0.0} (cov {c.Score.DataCoveragePct:0}%) | {c.TradeDecision} | {c.Quality}");
+        }
+
+        if (record.Candidates.Count > 5)
+        {
+            sb.AppendLine($"…and {record.Candidates.Count - 5} more in the Web Dashboard → Scanners.");
+        }
+
+        try
+        {
+            await _telegram.SendAlertAsync(sb.ToString(), ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed sending Telegram notification for scanner {ScannerId}", record.ScannerId);
         }
     }
 

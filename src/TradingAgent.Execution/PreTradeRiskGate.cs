@@ -106,7 +106,8 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
             }
         }
 
-        // 8. Margin verification (strict in LIVE mode; best-effort in PAPER mode).
+        // 8. Margin verification (identical math in LIVE and PAPER; only the funding source differs:
+        //    LIVE reads real broker funds, PAPER uses simulated equity = CapitalInr + dailyPnl).
         var requiredMargin = (currentLtp ?? proposal.EntryPrice) * requestedLots * proposal.Contract.LotSize;
         if (_tradingOptions.ExecutionMode == ExecutionMode.Live)
         {
@@ -126,6 +127,18 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
             {
                 _logger.LogError(ex, "Failed to verify DhanHQ margin during LIVE PreTradeRiskGate");
                 return new RiskGateResult(false, $"Unable to verify broker margin: {ex.Message}", currentLtp, slippagePct);
+            }
+        }
+        else
+        {
+            var simulatedAvailable = _riskOptions.CapitalInr + dailyPnl;
+            if (simulatedAvailable < requiredMargin)
+            {
+                return new RiskGateResult(
+                    false,
+                    $"Insufficient simulated margin (PAPER): available ₹{simulatedAvailable:N2}, required ₹{requiredMargin:N2}.",
+                    currentLtp,
+                    slippagePct);
             }
         }
 

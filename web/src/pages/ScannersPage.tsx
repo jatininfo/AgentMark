@@ -13,6 +13,7 @@ import {
 } from '../typesUniversal';
 import { formatInr, formatIstDateTime, formatPrice } from '../lib/format';
 import { RadialGauge, TimestampBadge } from '../components/Infographics';
+import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   scanners: ScannerSummaryItem[];
@@ -135,72 +136,68 @@ export const ScannersPage: React.FC<Props> = ({
 
       {/* Selected Run Details */}
       {lastRun && (
-        <div className="card">
-          <div className="card-header" style={{ flexWrap: 'wrap' }}>
-            <div>
-              <h2 className="card-title">
-                Run Results: {lastRun.displayName} ({enumLabel(lastRun.status, RUN_STATUS_NAMES)})
-              </h2>
-              <div className="card-subtitle">
-                Session {lastRun.sessionDateIst} · Trigger: {lastRun.triggerSource} · Found {lastRun.candidatesFound} · Rejected {lastRun.candidatesRejected} · Trace {lastRun.traceId}
-              </div>
-            </div>
-            <TimestampBadge utc={lastRun.completedAtUtc} nowMs={nowMs} prefix="Completed" />
-          </div>
-
-          {lastRun.dataQualityIssues.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
-              {lastRun.dataQualityIssues.map((q, i) => (
-                <div key={i} className="banner warn" style={{ padding: '8px 12px', fontSize: 12 }}>
-                  <span>
-                    <strong>{q.dataset}</strong> [{enumLabel(q.status, QUALITY_NAMES)}]: {q.reason}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {lastRun.candidates.length === 0 ? (
-            <div className="empty-state">No actionable candidates generated in this run. Missing or stale data never triggers fake signals.</div>
-          ) : (
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Symbol</th>
-                    <th>Direction</th>
-                    <th className="num">Price / SL / T1</th>
-                    <th className="num">Score (Cov%)</th>
-                    <th>Decision</th>
-                    <th>Stage</th>
-                    <th>Quality</th>
-                    <th>Timestamp (IST)</th>
-                    <th className="center">Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {lastRun.candidates.map((c) => (
-                    <tr key={c.candidateId}>
-                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{c.symbol}</td>
-                      <td><span className={`badge ${c.direction.includes('LONG') || c.direction.includes('BULL') ? 'green' : c.direction.includes('SHORT') || c.direction.includes('BEAR') ? 'red' : 'blue'}`}>{c.direction}</span></td>
-                      <td className="num mono">
-                        {c.referencePrice !== null ? `₹${c.referencePrice.toFixed(1)}` : '—'} / {c.stopLoss !== null ? `₹${c.stopLoss.toFixed(1)}` : '—'} / {c.target1 !== null ? `₹${c.target1.toFixed(1)}` : '—'}
-                      </td>
-                      <td className="num mono">{c.score.combinedScore.toFixed(1)} ({c.score.dataCoveragePct.toFixed(0)}%)</td>
-                      <td><span className={`badge ${c.tradeDecision === 'CONFIRMED_TRADE_CANDIDATE' ? 'green' : c.tradeDecision === 'NO_TRADE' ? 'red' : 'amber'}`}>{c.tradeDecision}</span></td>
-                      <td><span className="badge">{enumLabel(c.stage, STAGE_NAMES)}</span></td>
-                      <td><span className={`badge ${enumLabel(c.quality, QUALITY_NAMES) === 'Valid' ? 'green' : 'amber'}`}>{enumLabel(c.quality, QUALITY_NAMES)}</span></td>
-                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(c.dataTimestampUtc)}</td>
-                      <td className="center">
-                        <button className="btn btn-sm" onClick={() => setSelectedCandidate(c)}>Inspect</button>
-                      </td>
-                    </tr>
+        <ExpandableCard
+          title={`Run Results: ${lastRun.displayName} (${enumLabel(lastRun.status, RUN_STATUS_NAMES)})`}
+          subtitle={`Session ${lastRun.sessionDateIst} · Trigger: ${lastRun.triggerSource} · Found ${lastRun.candidatesFound} · Rejected ${lastRun.candidatesRejected} · Trace ${lastRun.traceId}`}
+          actions={<TimestampBadge utc={lastRun.completedAtUtc} nowMs={nowMs} prefix="Completed" />}
+        >
+          {() => (
+            <>
+              {lastRun.dataQualityIssues.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+                  {lastRun.dataQualityIssues.map((q, i) => (
+                    <div key={i} className="banner warn" style={{ padding: '8px 12px', fontSize: 12 }}>
+                      <span>
+                        <strong>{q.dataset}</strong> [{enumLabel(q.status, QUALITY_NAMES)}]: {q.reason}
+                      </span>
+                    </div>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </div>
+              )}
+
+              {lastRun.candidates.length === 0 ? (
+                <div className="empty-state">No actionable candidates generated in this run. Missing or stale data never triggers fake signals.</div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Direction</th>
+                        <th className="num">Price / SL / T1</th>
+                        <th className="num">Score (Cov%)</th>
+                        <th>Decision</th>
+                        <th>Stage</th>
+                        <th>Quality</th>
+                        <th>Timestamp (IST)</th>
+                        <th className="center">Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lastRun.candidates.map((c) => (
+                        <tr key={c.candidateId}>
+                          <td className="mono" style={{ color: 'var(--text-primary)' }}>{c.symbol}</td>
+                          <td><span className={`badge ${c.direction.includes('LONG') || c.direction.includes('BULL') ? 'green' : c.direction.includes('SHORT') || c.direction.includes('BEAR') ? 'red' : 'blue'}`}>{c.direction}</span></td>
+                          <td className="num mono">
+                            {c.referencePrice !== null ? `₹${c.referencePrice.toFixed(1)}` : '—'} / {c.stopLoss !== null ? `₹${c.stopLoss.toFixed(1)}` : '—'} / {c.target1 !== null ? `₹${c.target1.toFixed(1)}` : '—'}
+                          </td>
+                          <td className="num mono">{c.score.combinedScore.toFixed(1)} ({c.score.dataCoveragePct.toFixed(0)}%)</td>
+                          <td><span className={`badge ${c.tradeDecision === 'CONFIRMED_TRADE_CANDIDATE' ? 'green' : c.tradeDecision === 'NO_TRADE' ? 'red' : 'amber'}`}>{c.tradeDecision}</span></td>
+                          <td><span className="badge">{enumLabel(c.stage, STAGE_NAMES)}</span></td>
+                          <td><span className={`badge ${enumLabel(c.quality, QUALITY_NAMES) === 'Valid' ? 'green' : 'amber'}`}>{enumLabel(c.quality, QUALITY_NAMES)}</span></td>
+                          <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(c.dataTimestampUtc)}</td>
+                          <td className="center">
+                            <button className="btn btn-sm" onClick={() => setSelectedCandidate(c)}>Inspect</button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
           )}
-        </div>
+        </ExpandableCard>
       )}
 
       {/* Candidate Details Modal */}

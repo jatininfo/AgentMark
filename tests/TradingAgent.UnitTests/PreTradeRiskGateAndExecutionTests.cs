@@ -136,6 +136,66 @@ public sealed class PreTradeRiskGateAndExecutionTests
         Assert.Equal(100m, open.HardSlPrice);
     }
 
+    [Fact]
+    public async Task PreTradeRiskGate_PaperMode_EnforcesSimulatedMarginParity()
+    {
+        var now = new DateTime(2026, 12, 25, 5, 0, 0, DateTimeKind.Utc);
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(now);
+
+        var redis = Substitute.For<IRedisStateService>();
+        redis.GetSystemHaltedAsync(Arg.Any<CancellationToken>()).Returns((false, (string?)null));
+        redis.IsInCooldownAsync("NIFTY", Arg.Any<CancellationToken>()).Returns(false);
+        redis.GetConsecutiveLossesAsync(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(0);
+        redis.GetDailyPnlAsync(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(-2_000m); // Simulated equity = 10,000 - 2,000 = 8,000
+        redis.GetLtpAsync("42528", Arg.Any<CancellationToken>()).Returns(100m);
+
+        var monitor = Substitute.For<IPositionMonitor>();
+        monitor.OpenPositions.Returns(Array.Empty<PositionState>());
+
+        var dhanRest = Substitute.For<IDhanRestClient>();
+        var gate = new PreTradeRiskGate(
+            Options.Create(new RiskOptions { CapitalInr = 10_000m, MaxSlippagePct = 0.03m, MaxDailyDrawdownPct = 0.50m }),
+            Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper }),
+            redis,
+            monitor,
+            dhanRest,
+            clock,
+            NullLogger<PreTradeRiskGate>.Instance);
+
+        var proposal = CreateProposal(100m, now.AddMinutes(2)); // lotSize 65 * 2 lots * 100 = 13,000 required
+        var rejected = await gate.ValidateAsync(proposal, 2);
+
+        Assert.False(rejected.Allowed);
+        Assert.Contains("margin", rejected.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("PAPER", rejected.Reason, StringComparison.OrdinalIgnoreCase);
+        await dhanRest.DidNotReceive().GetFundLimitAsync(Arg.Any<CancellationToken>());
+
+        // 1 lot * 65 * 100 = 6,500 <= 8,000 -> Allowed
+        var allowed = await gate.ValidateAsync(proposal, 1);
+        Assert.True(allowed.Allowed);
+    }
+
+    [Fact]
+    public void PositionSizingService_UsesEffectiveMaxLossPerTradeInrOverride()
+    {
+        var risk = new RiskOptions
+        {
+            CapitalInr = 200_000m,
+            MaxRiskPerTradePct = 0.02m, // 4,000 INR by percentage
+            MaximumTotalLossPerTradeInr = 1_500m // Override cap
+        };
+        var sizing = new PositionSizingService(Options.Create(risk), Options.Create(new StrategyOptions()));
+
+        // Per-lot risk = 100 * 0.16 * 65 = 1,040 INR. With 1,500 cap -> 1 lot (not 3 lots from 4,000 INR).
+        var lots = sizing.CalculateLots(optionLtp: 100m, hardSlPct: 0.16m, lotSize: 65, indiaVix: 14m);
+        var maxRisk = sizing.CalculateMaxRiskInr(optionLtp: 100m, hardSlPct: 0.16m, lots, lotSize: 65);
+
+        Assert.Equal(1_500m, risk.EffectiveMaxLossPerTradeInr);
+        Assert.Equal(1, lots);
+        Assert.True(maxRisk <= 1_500m);
+    }
+
     private static TradeProposal CreateProposal(decimal entry, DateTime expiresUtc)
     {
         var contract = new SelectedContract("42528", "NIFTY 25800 CE", "NIFTY", new DateOnly(2026, 12, 31), 6, 25800m, TradeDirection.LongCE, false, StrikeRegime.StandardBreakout, entry, 0.58m, 0.001m, -12m, 10m, 14m, 200_000, 0.002m, 65, 1.5m, 2, 20, 0.08m, 0.16m, 1.5m, "Test");

@@ -24,6 +24,10 @@ public sealed class TradingOptions
     public TimeOnly ScripMasterSyncTimeIst { get; set; } = new(8, 30, 0);
     public TimeOnly TokenHealthCheckTimeIst { get; set; } = new(8, 40, 0);
     public TimeOnly HardSquareOffTimeIst { get; set; } = new(15, 15, 0);
+    /// <summary>When true and ExecutionMode == Paper, automatically simulates entry & tracks P&L on triggered V-Squeeze signals. Strictly ignored in Live mode.</summary>
+    public bool AutoExecuteInPaperMode { get; set; } = true;
+    /// <summary>Send concise Telegram notifications whenever a strategy signal triggers (including filtered signals).</summary>
+    public bool NotifyTelegramOnAllSignals { get; set; } = true;
 }
 
 public sealed class DhanOptions
@@ -200,4 +204,8 @@ public sealed class UniversalEngineOptions
     public string TwelveDataApiKey { get; set; } = string.Empty;
     public string FredApiKey { get; set; } = string.Empty;
     public bool EnableEcbFxFeed { get; set; } = true;
+    /// <summary>Send Telegram notifications whenever any of the 12 scanners produces candidates.</summary>
+    public bool NotifyTelegramOnScannerSignals { get; set; } = true;
+    /// <summary>Deduplication window (seconds) for identical scheduled scanner alerts on Telegram.</summary>
+    public int ScannerTelegramCooldownSeconds { get; set; } = 300;
 }

@@ -4,6 +4,7 @@ import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 
 import type { ProposalItem, ProposalsResponse } from '../types';
 import { formatInr, formatIstDateTime, formatPct, formatPrice } from '../lib/format';
 import { PriceRangeLadder, RadialGauge, TimestampBadge } from '../components/Infographics';
+import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   data?: ProposalsResponse;
@@ -221,67 +222,66 @@ export const ProposalsPage: React.FC<Props> = ({ data, nowMs, busyProposalId, on
       )}
 
       {/* History Table */}
-      <div className="card">
-        <div className="card-header" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <h2 className="card-title">Proposal History ({filtered.length})</h2>
-            <div className="card-subtitle">Full audit trail with creation, expiry, and decision timestamps (IST)</div>
+      <ExpandableCard
+        title={`Proposal History (${filtered.length})`}
+        subtitle="Full audit trail with creation, expiry, and decision timestamps (IST)"
+        actions={
+          <div className="segmented">
+            {['all', 'Notified', 'Filled', 'Rejected', 'Expired', 'AbortedByRiskGate'].map((s) => (
+              <button key={s} className={`seg-btn ${filter === s ? 'active' : ''}`} onClick={() => setFilter(s)}>
+                {s === 'AbortedByRiskGate' ? 'Risk Abort' : s === 'all' ? 'All' : s}
+              </button>
+            ))}
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div className="segmented">
-              {['all', 'Notified', 'Filled', 'Rejected', 'Expired', 'AbortedByRiskGate'].map((s) => (
-                <button key={s} className={`seg-btn ${filter === s ? 'active' : ''}`} onClick={() => setFilter(s)}>
-                  {s === 'AbortedByRiskGate' ? 'Risk Abort' : s === 'all' ? 'All' : s}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-        {filtered.length === 0 ? (
-          <div className="empty-state">No proposals match the selected filter.</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Contract</th>
-                  <th>Dir</th>
-                  <th className="num">Qty / Lots</th>
-                  <th className="num">Entry / SL / T1</th>
-                  <th className="num">Max Risk</th>
-                  <th className="center">AI</th>
-                  <th>Status</th>
-                  <th>Created (IST)</th>
-                  <th>Decided (IST)</th>
-                  <th>Notes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((p) => (
-                  <tr key={p.proposalId}>
-                    <td className="mono" style={{ color: 'var(--text-primary)' }}>{p.contract.tradingSymbol}</td>
-                    <td>
-                      <span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>
-                        {p.direction === 'LongCE' ? 'CE' : 'PE'}
-                      </span>
-                    </td>
-                    <td className="num mono">{p.quantity} ({p.lots}L)</td>
-                    <td className="num mono">
-                      ₹{p.entryPrice.toFixed(1)} / <span className="neg">{p.hardSlPrice.toFixed(1)}</span> / <span className="pos">{p.target1Price.toFixed(1)}</span>
-                    </td>
-                    <td className="num mono">{formatInr(p.maxRiskInr)}</td>
-                    <td className="center mono">{p.aiConfidenceScore}/10</td>
-                    <td><span className={`badge ${STATUS_BADGE[p.status] ?? ''}`}>{p.status}</span></td>
-                    <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.createdAtUtc)}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.decidedAtUtc)}</td>
-                    <td style={{ maxWidth: 220 }}>{p.decisionNotes ?? '—'}</td>
+        }
+      >
+        {() =>
+          filtered.length === 0 ? (
+            <div className="empty-state">No proposals match the selected filter.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Contract</th>
+                    <th>Dir</th>
+                    <th className="num">Qty / Lots</th>
+                    <th className="num">Entry / SL / T1</th>
+                    <th className="num">Max Risk</th>
+                    <th className="center">AI</th>
+                    <th>Status</th>
+                    <th>Created (IST)</th>
+                    <th>Decided (IST)</th>
+                    <th>Notes</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {filtered.map((p) => (
+                    <tr key={p.proposalId}>
+                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{p.contract.tradingSymbol}</td>
+                      <td>
+                        <span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>
+                          {p.direction === 'LongCE' ? 'CE' : 'PE'}
+                        </span>
+                      </td>
+                      <td className="num mono">{p.quantity} ({p.lots}L)</td>
+                      <td className="num mono">
+                        ₹{p.entryPrice.toFixed(1)} / <span className="neg">{p.hardSlPrice.toFixed(1)}</span> / <span className="pos">{p.target1Price.toFixed(1)}</span>
+                      </td>
+                      <td className="num mono">{formatInr(p.maxRiskInr)}</td>
+                      <td className="center mono">{p.aiConfidenceScore}/10</td>
+                      <td><span className={`badge ${STATUS_BADGE[p.status] ?? ''}`}>{p.status}</span></td>
+                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.createdAtUtc)}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.decidedAtUtc)}</td>
+                      <td style={{ maxWidth: 220 }}>{p.decisionNotes ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </ExpandableCard>
     </div>
   );
 };

@@ -473,7 +473,11 @@ static void ApplyEnvOverrides(ConfigurationManager config)
         ["NEWS_API_KEY"] = "UniversalEngine:NewsApiKey",
         ["FRED_API_KEY"] = "UniversalEngine:FredApiKey",
         ["ALPHA_VANTAGE_API_KEY"] = "UniversalEngine:AlphaVantageApiKey",
-        ["TWELVE_DATA_API_KEY"] = "UniversalEngine:TwelveDataApiKey"
+        ["TWELVE_DATA_API_KEY"] = "UniversalEngine:TwelveDataApiKey",
+        ["AUTO_EXECUTE_IN_PAPER_MODE"] = "Trading:AutoExecuteInPaperMode",
+        ["NOTIFY_TELEGRAM_ON_ALL_SIGNALS"] = "Trading:NotifyTelegramOnAllSignals",
+        ["NOTIFY_TELEGRAM_ON_SCANNER_SIGNALS"] = "UniversalEngine:NotifyTelegramOnScannerSignals",
+        ["SCANNER_TELEGRAM_COOLDOWN_SECONDS"] = "UniversalEngine:ScannerTelegramCooldownSeconds"
     };
 
     var overrides = new Dictionary<string, string?>();

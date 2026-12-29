@@ -13,6 +13,7 @@ import {
 import type { BreadthResponse, MarketIndicesResponse, OiMoverItem } from '../typesUniversal';
 import { formatCompactNumber, formatPrice } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
+import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   indices?: MarketIndicesResponse;
@@ -204,79 +205,78 @@ export const MarketHubPage: React.FC<Props> = ({ indices, breadth, oiMovers, sym
           )}
         </div>
 
-        <div className="card span-6">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title"><Compass size={14} className="warn" /> Smart Money Concepts (Model Outputs)</h2>
-              <div className="card-subtitle">FVG, BOS, Order Blocks, Liquidity Sweeps, EQH/EQL — configurable heuristic outputs</div>
-            </div>
-            <TimestampBadge utc={symbolAnalytics?.generatedAtUtc} nowMs={nowMs} />
-          </div>
-          {!symbolAnalytics?.smcStructures?.length ? (
-            <div className="empty-state">Waiting for intraday candles (&gt;=10 bars) to detect SMC structures.</div>
+        <ExpandableCard
+          className="span-6"
+          title={<><Compass size={14} className="warn" /> Smart Money Concepts (Model Outputs)</>}
+          subtitle="FVG, BOS, Order Blocks, Liquidity Sweeps, EQH/EQL — configurable heuristic outputs"
+          actions={<TimestampBadge utc={symbolAnalytics?.generatedAtUtc} nowMs={nowMs} />}
+        >
+          {(isFullscreen) =>
+            !symbolAnalytics?.smcStructures?.length ? (
+              <div className="empty-state">Waiting for intraday candles (&gt;=10 bars) to detect SMC structures.</div>
+            ) : (
+              <div className="table-wrap" style={isFullscreen ? undefined : { maxHeight: 290, overflowY: 'auto' }}>
+                <table className="data-table">
+                  <thead><tr><th>Concept</th><th>Dir</th><th>Zone</th><th>Status</th><th>Invalidation</th></tr></thead>
+                  <tbody>
+                    {(isFullscreen ? symbolAnalytics.smcStructures : symbolAnalytics.smcStructures.slice(0, 15)).map((s, i) => (
+                      <tr key={i}>
+                        <td className="mono" style={{ color: 'var(--text-primary)' }}>{s.conceptType}</td>
+                        <td><span className={`badge ${s.direction === 'BULLISH' || s.direction === 'DISCOUNT' ? 'green' : s.direction === 'BEARISH' || s.direction === 'PREMIUM' ? 'red' : ''}`}>{s.direction}</span></td>
+                        <td className="mono">₹{s.priceLow.toFixed(1)}–{s.priceHigh.toFixed(1)}</td>
+                        <td><span className="badge blue">{s.status}</span></td>
+                        <td className="mono">₹{s.invalidationPrice.toFixed(1)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          }
+        </ExpandableCard>
+      </div>
+
+      {/* OI Movers */}
+      <ExpandableCard
+        title={<><TrendingUp size={14} className="pos" /> Derivatives OI Movers & Buildup Classifier</>}
+        subtitle={oiMovers?.note ?? 'Heuristics: Long/Short Buildup, Short Covering, Long Unwinding'}
+        actions={<TimestampBadge utc={oiMovers?.generatedAtUtc} nowMs={nowMs} />}
+      >
+        {(isFullscreen) =>
+          !oiMovers?.items?.length ? (
+            <div className="empty-state">No option-chain OI snapshots available yet.</div>
           ) : (
-            <div className="table-wrap" style={{ maxHeight: 290, overflowY: 'auto' }}>
+            <div className="table-wrap" style={isFullscreen ? undefined : { maxHeight: 340, overflowY: 'auto' }}>
               <table className="data-table">
-                <thead><tr><th>Concept</th><th>Dir</th><th>Zone</th><th>Status</th><th>Invalidation</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th>Contract</th>
+                    <th>Interpretation</th>
+                    <th className="num">LTP</th>
+                    <th className="num">Price Chg %</th>
+                    <th className="num">OI</th>
+                    <th className="num">OI Chg</th>
+                    <th className="num">OI Chg %</th>
+                  </tr>
+                </thead>
                 <tbody>
-                  {symbolAnalytics.smcStructures.slice(0, 15).map((s, i) => (
-                    <tr key={i}>
-                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{s.conceptType}</td>
-                      <td><span className={`badge ${s.direction === 'BULLISH' || s.direction === 'DISCOUNT' ? 'green' : s.direction === 'BEARISH' || s.direction === 'PREMIUM' ? 'red' : ''}`}>{s.direction}</span></td>
-                      <td className="mono">₹{s.priceLow.toFixed(1)}–{s.priceHigh.toFixed(1)}</td>
-                      <td><span className="badge blue">{s.status}</span></td>
-                      <td className="mono">₹{s.invalidationPrice.toFixed(1)}</td>
+                  {(isFullscreen ? oiMovers.items : oiMovers.items.slice(0, 20)).map((m) => (
+                    <tr key={m.symbol}>
+                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{m.symbol}</td>
+                      <td><span className={`badge ${interpColor(m.interpretation)}`}>{m.interpretation}</span></td>
+                      <td className="num mono">₹{m.lastPrice.toFixed(2)}</td>
+                      <td className={`num mono ${m.priceChangePct >= 0 ? 'pos' : 'neg'}`}>{m.priceChangePct >= 0 ? '+' : ''}{m.priceChangePct.toFixed(2)}%</td>
+                      <td className="num mono">{formatCompactNumber(m.openInterest)}</td>
+                      <td className={`num mono ${m.oiChange >= 0 ? 'pos' : 'neg'}`}>{formatCompactNumber(m.oiChange)}</td>
+                      <td className={`num mono ${m.oiChangePct >= 0 ? 'pos' : 'neg'}`}>{m.oiChangePct >= 0 ? '+' : ''}{m.oiChangePct.toFixed(1)}%</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
-        </div>
-      </div>
-
-      {/* OI Movers */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title"><TrendingUp size={14} className="pos" /> Derivatives OI Movers & Buildup Classifier</h2>
-            <div className="card-subtitle">{oiMovers?.note ?? 'Heuristics: Long/Short Buildup, Short Covering, Long Unwinding'}</div>
-          </div>
-          <TimestampBadge utc={oiMovers?.generatedAtUtc} nowMs={nowMs} />
-        </div>
-        {!oiMovers?.items?.length ? (
-          <div className="empty-state">No option-chain OI snapshots available yet.</div>
-        ) : (
-          <div className="table-wrap" style={{ maxHeight: 340, overflowY: 'auto' }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Contract</th>
-                  <th>Interpretation</th>
-                  <th className="num">LTP</th>
-                  <th className="num">Price Chg %</th>
-                  <th className="num">OI</th>
-                  <th className="num">OI Chg</th>
-                  <th className="num">OI Chg %</th>
-                </tr>
-              </thead>
-              <tbody>
-                {oiMovers.items.slice(0, 20).map((m) => (
-                  <tr key={m.symbol}>
-                    <td className="mono" style={{ color: 'var(--text-primary)' }}>{m.symbol}</td>
-                    <td><span className={`badge ${interpColor(m.interpretation)}`}>{m.interpretation}</span></td>
-                    <td className="num mono">₹{m.lastPrice.toFixed(2)}</td>
-                    <td className={`num mono ${m.priceChangePct >= 0 ? 'pos' : 'neg'}`}>{m.priceChangePct >= 0 ? '+' : ''}{m.priceChangePct.toFixed(2)}%</td>
-                    <td className="num mono">{formatCompactNumber(m.openInterest)}</td>
-                    <td className={`num mono ${m.oiChange >= 0 ? 'pos' : 'neg'}`}>{formatCompactNumber(m.oiChange)}</td>
-                    <td className={`num mono ${m.oiChangePct >= 0 ? 'pos' : 'neg'}`}>{m.oiChangePct >= 0 ? '+' : ''}{m.oiChangePct.toFixed(1)}%</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+          )
+        }
+      </ExpandableCard>
     </div>
   );
 };

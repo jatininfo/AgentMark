@@ -4,6 +4,7 @@ import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 
 import type { BacktestRunSummary, RiskAssessment, WatchlistDto, WatchlistItemDto } from '../typesUniversal';
 import { formatInr, formatIstDateTime } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
+import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   watchlists: WatchlistDto[];
@@ -105,12 +106,10 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
       </div>
 
       {/* Watchlists */}
-      <div className="card">
-        <div className="card-header" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <h2 className="card-title">Watchlists ({watchlists.length}) & Tracked Items ({perfItems.length})</h2>
-            <div className="card-subtitle">Every recommendation kept in ledger including losers and invalidated setups</div>
-          </div>
+      <ExpandableCard
+        title={`Watchlists (${watchlists.length}) & Tracked Items (${perfItems.length})`}
+        subtitle="Every recommendation kept in ledger including losers and invalidated setups"
+        actions={
           <div style={{ display: 'flex', gap: 8 }}>
             <input className="input" style={{ width: 220 }} placeholder="New watchlist name" value={wlName} onChange={(e) => setWlName(e.target.value)} />
             <button
@@ -121,52 +120,53 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
               <Plus size={13} /> Create
             </button>
           </div>
-        </div>
-        {perfItems.length === 0 ? (
-          <div className="empty-state">No watchlist items yet. Create a watchlist above and click "Track" inside any scanner candidate modal.</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Scanner</th>
-                  <th>Dir</th>
-                  <th className="num">Ref → Curr</th>
-                  <th className="num">Return %</th>
-                  <th className="num">Score</th>
-                  <th>Added (IST)</th>
-                  <th className="center">Remove</th>
-                </tr>
-              </thead>
-              <tbody>
-                {perfItems.map((item) => (
-                  <tr key={item.itemId}>
-                    <td className="mono" style={{ color: 'var(--text-primary)' }}>{item.symbol}</td>
-                    <td><span className="badge blue">{item.scannerId}</span></td>
-                    <td><span className={`badge ${item.direction.includes('SHORT') ? 'red' : 'green'}`}>{item.direction}</span></td>
-                    <td className="num mono">₹{item.referencePrice.toFixed(2)} → {item.currentPrice !== null ? `₹${item.currentPrice.toFixed(2)}` : '—'}</td>
-                    <td className={`num mono ${(item.returnPct ?? 0) >= 0 ? 'pos' : 'neg'}`}>{item.returnPct !== null ? `${item.returnPct >= 0 ? '+' : ''}${item.returnPct.toFixed(2)}%` : '—'}</td>
-                    <td className="num mono">{item.latestScore?.toFixed(0) ?? '—'}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(item.firstRecommendedAtUtc)}</td>
-                    <td className="center">
-                      <button className="btn btn-sm btn-danger" onClick={() => onDeleteItem(item.watchlistId, item.itemId)}><Trash2 size={12} /></button>
-                    </td>
+        }
+      >
+        {() =>
+          perfItems.length === 0 ? (
+            <div className="empty-state">No watchlist items yet. Create a watchlist above and click "Track" inside any scanner candidate modal.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Scanner</th>
+                    <th>Dir</th>
+                    <th className="num">Ref → Curr</th>
+                    <th className="num">Return %</th>
+                    <th className="num">Score</th>
+                    <th>Added (IST)</th>
+                    <th className="center">Remove</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {perfItems.map((item) => (
+                    <tr key={item.itemId}>
+                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{item.symbol}</td>
+                      <td><span className="badge blue">{item.scannerId}</span></td>
+                      <td><span className={`badge ${item.direction.includes('SHORT') ? 'red' : 'green'}`}>{item.direction}</span></td>
+                      <td className="num mono">₹{item.referencePrice.toFixed(2)} → {item.currentPrice !== null ? `₹${item.currentPrice.toFixed(2)}` : '—'}</td>
+                      <td className={`num mono ${(item.returnPct ?? 0) >= 0 ? 'pos' : 'neg'}`}>{item.returnPct !== null ? `${item.returnPct >= 0 ? '+' : ''}${item.returnPct.toFixed(2)}%` : '—'}</td>
+                      <td className="num mono">{item.latestScore?.toFixed(0) ?? '—'}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(item.firstRecommendedAtUtc)}</td>
+                      <td className="center">
+                        <button className="btn btn-sm btn-danger" onClick={() => onDeleteItem(item.watchlistId, item.itemId)}><Trash2 size={12} /></button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </ExpandableCard>
 
       {/* Backtesting */}
-      <div className="card">
-        <div className="card-header" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <h2 className="card-title">Historical Backtester (Zero Look-Ahead Bias)</h2>
-            <div className="card-subtitle">Uses real historical provider candles with brokerage/cost assumptions</div>
-          </div>
+      <ExpandableCard
+        title="Historical Backtester (Zero Look-Ahead Bias)"
+        subtitle="Uses real historical provider candles with brokerage/cost assumptions"
+        actions={
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <select className="input" style={{ width: 150 }} value={btScanner} onChange={(e) => setBtScanner(e.target.value)}>
               <option value="NSE_EOD">NSE_EOD</option>
@@ -179,44 +179,47 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
               <Play size={12} /> Run Backtest
             </button>
           </div>
-        </div>
-        {backtests.length === 0 ? (
-          <div className="empty-state">No backtest runs saved yet.</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Scanner</th>
-                  <th>Symbol</th>
-                  <th>Range</th>
-                  <th className="num">Trades (W/L)</th>
-                  <th className="num">Win Rate</th>
-                  <th className="num">PF</th>
-                  <th className="num">Max DD</th>
-                  <th className="num">Net P&L</th>
-                  <th>Run (IST)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {backtests.map((b) => (
-                  <tr key={b.backtestId}>
-                    <td className="mono">{b.scannerId}</td>
-                    <td className="mono" style={{ color: 'var(--text-primary)' }}>{b.symbol}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{b.fromDate} → {b.toDate}</td>
-                    <td className="num mono">{b.totalTrades} ({b.wins}/{b.losses})</td>
-                    <td className="num mono">{b.winRatePct.toFixed(1)}%</td>
-                    <td className="num mono">{b.profitFactor.toFixed(2)}</td>
-                    <td className="num mono neg">{formatInr(b.maxDrawdownInr)}</td>
-                    <td className={`num mono ${b.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(b.totalNetPnlInr, true)}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(b.executedAtUtc)}</td>
+        }
+      >
+        {() =>
+          backtests.length === 0 ? (
+            <div className="empty-state">No backtest runs saved yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Scanner</th>
+                    <th>Symbol</th>
+                    <th>Range</th>
+                    <th className="num">Trades (W/L)</th>
+                    <th className="num">Win Rate</th>
+                    <th className="num">PF</th>
+                    <th className="num">Max DD</th>
+                    <th className="num">Net P&L</th>
+                    <th>Run (IST)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {backtests.map((b) => (
+                    <tr key={b.backtestId}>
+                      <td className="mono">{b.scannerId}</td>
+                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{b.symbol}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{b.fromDate} → {b.toDate}</td>
+                      <td className="num mono">{b.totalTrades} ({b.wins}/{b.losses})</td>
+                      <td className="num mono">{b.winRatePct.toFixed(1)}%</td>
+                      <td className="num mono">{b.profitFactor.toFixed(2)}</td>
+                      <td className="num mono neg">{formatInr(b.maxDrawdownInr)}</td>
+                      <td className={`num mono ${b.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(b.totalNetPnlInr, true)}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(b.executedAtUtc)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </ExpandableCard>
     </div>
   );
 };

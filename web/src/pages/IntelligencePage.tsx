@@ -10,6 +10,7 @@ import {
 } from '../typesUniversal';
 import { formatIstDateTime } from '../lib/format';
 import { RadialGauge, TimestampBadge } from '../components/Infographics';
+import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   news: NewsItem[];
@@ -146,60 +147,61 @@ export const IntelligencePage: React.FC<Props> = ({
       </div>
 
       {/* News Feed */}
-      <div className="card">
-        <div className="card-header" style={{ flexWrap: 'wrap' }}>
-          <div>
-            <h2 className="card-title"><Newspaper size={14} className="info" /> Automated News & Geopolitical Events ({filtered.length})</h2>
-            <div className="card-subtitle">Headlines, official links & short permitted excerpts only — never fabricates rumours as facts</div>
-          </div>
+      <ExpandableCard
+        title={<><Newspaper size={14} className="info" /> Automated News & Geopolitical Events ({filtered.length})</>}
+        subtitle="Headlines, official links & short permitted excerpts only — never fabricates rumours as facts"
+        actions={
           <div className="segmented" style={{ flexWrap: 'wrap' }}>
             {geos.map((g) => (
               <button key={g} className={`seg-btn ${geoFilter === g ? 'active' : ''}`} onClick={() => setGeoFilter(g)}>{g}</button>
             ))}
           </div>
-        </div>
-        {filtered.length === 0 ? (
-          <div className="empty-state">No events match the filter. Official RBI/SEBI RSS polling runs automatically every 10 minutes.</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Headline & Source</th>
-                  <th>Geo / Category</th>
-                  <th>Severity</th>
-                  <th>Verification</th>
-                  <th className="num">Sentiment</th>
-                  <th>Sectors</th>
-                  <th>Published (IST)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((n) => (
-                  <tr key={n.eventId}>
-                    <td style={{ maxWidth: 360 }}>
-                      {n.url ? (
-                        <a href={n.url} target="_blank" rel="noreferrer" style={{ color: 'var(--text-primary)', textDecoration: 'none', fontWeight: 500 }}>
-                          {n.headline}
-                        </a>
-                      ) : (
-                        <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{n.headline}</span>
-                      )}
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{n.source} · Credibility {n.credibilityScore}%</div>
-                    </td>
-                    <td>{n.geography}<div className="muted" style={{ fontSize: 11 }}>{n.category}</div></td>
-                    <td><span className={`badge ${enumLabel(n.severity, SEVERITY_NAMES) === 'Critical' || enumLabel(n.severity, SEVERITY_NAMES) === 'High' ? 'red' : 'amber'}`}>{enumLabel(n.severity, SEVERITY_NAMES)}</span></td>
-                    <td><span className="badge blue">{enumLabel(n.verificationStatus, VERIFICATION_NAMES)}</span></td>
-                    <td className={`num mono ${n.sentimentScore >= 58 ? 'pos' : n.sentimentScore <= 42 ? 'neg' : 'warn'}`}>{n.sentimentScore.toFixed(0)}</td>
-                    <td style={{ fontSize: 11 }}>{n.affectedSectors.join(', ') || 'Broad'}</td>
-                    <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(n.publishedAtUtc)}</td>
+        }
+      >
+        {() =>
+          filtered.length === 0 ? (
+            <div className="empty-state">No events match the filter. Official RBI/SEBI RSS polling runs automatically every 10 minutes.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Headline & Source</th>
+                    <th>Geo / Category</th>
+                    <th>Severity</th>
+                    <th>Verification</th>
+                    <th className="num">Sentiment</th>
+                    <th>Sectors</th>
+                    <th>Published (IST)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                </thead>
+                <tbody>
+                  {filtered.map((n) => (
+                    <tr key={n.eventId}>
+                      <td style={{ maxWidth: 360 }}>
+                        {n.url ? (
+                          <a href={n.url} target="_blank" rel="noreferrer" style={{ color: 'var(--text-primary)', textDecoration: 'none', fontWeight: 500 }}>
+                            {n.headline}
+                          </a>
+                        ) : (
+                          <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{n.headline}</span>
+                        )}
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{n.source} · Credibility {n.credibilityScore}%</div>
+                      </td>
+                      <td>{n.geography}<div className="muted" style={{ fontSize: 11 }}>{n.category}</div></td>
+                      <td><span className={`badge ${enumLabel(n.severity, SEVERITY_NAMES) === 'Critical' || enumLabel(n.severity, SEVERITY_NAMES) === 'High' ? 'red' : 'amber'}`}>{enumLabel(n.severity, SEVERITY_NAMES)}</span></td>
+                      <td><span className="badge blue">{enumLabel(n.verificationStatus, VERIFICATION_NAMES)}</span></td>
+                      <td className={`num mono ${n.sentimentScore >= 58 ? 'pos' : n.sentimentScore <= 42 ? 'neg' : 'warn'}`}>{n.sentimentScore.toFixed(0)}</td>
+                      <td style={{ fontSize: 11 }}>{n.affectedSectors.join(', ') || 'Broad'}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(n.publishedAtUtc)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </ExpandableCard>
     </div>
   );
 };

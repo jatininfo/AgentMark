@@ -19,7 +19,7 @@ public sealed class PositionSizingService
     {
         if (optionLtp <= 0m || hardSlPct <= 0m || lotSize <= 0) return 0;
 
-        var riskBudgetInr = _riskOptions.CapitalInr * _riskOptions.MaxRiskPerTradePct;
+        var riskBudgetInr = _riskOptions.EffectiveMaxLossPerTradeInr;
         var riskPerLotInr = optionLtp * hardSlPct * lotSize;
         if (riskPerLotInr <= 0m) return 0;
 

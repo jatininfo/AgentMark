@@ -74,16 +74,29 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var nowUtc = _clock.UtcNow;
         var todayIst = IstTime.TodayIst(nowUtc);
 
+        if (_tradingOptions.NotifyTelegramOnAllSignals)
+        {
+            var istStr = IstTime.ToIst(nowUtc).ToString("HH:mm:ss");
+            await _telegram.SendAlertAsync(
+                $"📡 SIGNAL TRIGGERED [{_tradingOptions.ExecutionMode}] — {signal.StrategyName}\n" +
+                $"Underlying: {signal.Underlying} | Direction: {signal.Direction}\n" +
+                $"Futures: ₹{signal.FuturesPrice:0.00} | Struct SL: ₹{signal.StructuralSlFutures:0.00} | VWAP: ₹{signal.SessionVwap:0.00}\n" +
+                $"RVOL: {signal.Rvol:0.00}x | VIX: {signal.IndiaVix:0.00} ({signal.Vix5DaySlope:+0.00;-0.00;0.00})\n" +
+                $"OI: {signal.OiCatalystReason}\n" +
+                $"Time: {istStr} IST",
+                ct);
+        }
+
         var (halted, haltReason) = await _redis.GetSystemHaltedAsync(ct);
         if (halted)
         {
-            await LogSignalOutcomeAsync(signal, false, $"System halted: {haltReason}", ct);
+            await LogAndNotifySkippedAsync(signal, $"System halted: {haltReason}", ct);
             return;
         }
 
         if (await _redis.IsInCooldownAsync(signal.Underlying, ct))
         {
-            await LogSignalOutcomeAsync(signal, false, "Symbol in cooldown", ct);
+            await LogAndNotifySkippedAsync(signal, "Symbol in cooldown", ct);
             return;
         }
 
@@ -97,7 +110,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
 
         if (expiries.Count == 0)
         {
-            await LogSignalOutcomeAsync(signal, false, "No upcoming option expiries found", ct);
+            await LogAndNotifySkippedAsync(signal, "No upcoming option expiries found", ct);
             return;
         }
 
@@ -111,7 +124,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var contract = _strikeSelector.SelectContract(signal, currentChain, nextChain, todayIst);
         if (contract is null)
         {
-            await LogSignalOutcomeAsync(signal, false, "No contract passed DynamicStrikeSelector gates", ct);
+            await LogAndNotifySkippedAsync(signal, "No contract passed DynamicStrikeSelector gates", ct);
             return;
         }
 
@@ -125,6 +138,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var target1Price = Math.Round(entryPrice * (1m + contract.HardSlPct * contract.TargetOneRrRatio), 2);
         var qty = contract.RecommendedLots * contract.LotSize;
         var maxRisk = _sizingService.CalculateMaxRiskInr(entryPrice, contract.HardSlPct, contract.RecommendedLots, contract.LotSize);
+        var projectedT1Profit = Math.Round((target1Price - entryPrice) * qty, 2);
 
         var proposal = new TradeProposal(
             Guid.NewGuid(),
@@ -165,6 +179,25 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var dailyPnl = await _redis.GetDailyPnlAsync(todayIst, ct);
         var msgId = await _telegram.SendTradeProposalAsync(proposal, availableMargin, dailyPnl, ct);
         await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Notified, telegramMessageId: msgId, ct: ct);
+
+        // Strictly PAPER mode ONLY: auto-enter simulated trade so live MTM & realized P&L are calculated automatically.
+        if (_tradingOptions.ExecutionMode == ExecutionMode.Paper
+            && _executionAdapter.Mode == ExecutionMode.Paper
+            && _tradingOptions.AutoExecuteInPaperMode)
+        {
+            _logger.LogInformation(
+                "[PAPER] Auto-executing proposal {ProposalId} ({Symbol}, {Qty} qty, est T1 profit ₹{EstProfit:0.00})",
+                proposal.ProposalId, contract.TradingSymbol, qty, projectedT1Profit);
+
+            await HandleUserDecisionAsync(proposal.ProposalId, approved: true, halfQuantity: false, _telegramOptions.OwnerChatId, ct);
+
+            await _telegram.SendAlertAsync(
+                $"🤖 [PAPER AUTO-TRACKING] {contract.TradingSymbol}\n" +
+                $"Qty: {qty} ({contract.RecommendedLots}L) @ ~₹{entryPrice:0.00}\n" +
+                $"Hard SL: ₹{hardSlPrice:0.00} (Risk: -₹{maxRisk:0.00}) | T1: ₹{target1Price:0.00} (Est Profit: +₹{projectedT1Profit:0.00})\n" +
+                $"Live MTM & Realized P&L will update on ticks, SL/T1/9-EMA exit, and 15:15 EOD square-off.",
+                ct);
+        }
     }
 
     public async Task HandleUserDecisionAsync(Guid proposalId, bool approved, bool halfQuantity, long fromChatId, CancellationToken ct = default)
@@ -312,6 +345,17 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         finally
         {
             await _redis.ReleaseProposalLockAsync(proposalId, ct);
+        }
+    }
+
+    private async Task LogAndNotifySkippedAsync(SignalEvent signal, string reason, CancellationToken ct)
+    {
+        await LogSignalOutcomeAsync(signal, false, reason, ct);
+        if (_tradingOptions.NotifyTelegramOnAllSignals)
+        {
+            await _telegram.SendAlertAsync(
+                $"ℹ️ Signal Skipped ({signal.Underlying} {signal.Direction}): {reason}",
+                ct);
         }
     }
 
