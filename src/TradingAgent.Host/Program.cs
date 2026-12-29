@@ -16,6 +16,7 @@ using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
 using TradingAgent.Execution;
+using TradingAgent.Host.Endpoints;
 using TradingAgent.Host.Services;
 using TradingAgent.Host.Workers;
 using TradingAgent.Infrastructure.BackgroundJobs;
@@ -55,6 +56,20 @@ builder.Services.Configure<StrategyOptions>(builder.Configuration.GetSection(Str
 builder.Services.Configure<TelegramOptions>(builder.Configuration.GetSection(TelegramOptions.SectionName));
 builder.Services.Configure<AiOptions>(builder.Configuration.GetSection(AiOptions.SectionName));
 builder.Services.Configure<InfrastructureOptions>(builder.Configuration.GetSection(InfrastructureOptions.SectionName));
+builder.Services.Configure<DashboardOptions>(builder.Configuration.GetSection(DashboardOptions.SectionName));
+
+var dashboardOrigins = builder.Configuration.GetSection(DashboardOptions.SectionName).Get<DashboardOptions>()?.AllowedCorsOrigins
+                       ?? ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000", "http://127.0.0.1:3000"];
+builder.Services.AddCors(opt =>
+{
+    opt.AddPolicy("DashboardCors", policy =>
+    {
+        policy.WithOrigins(dashboardOrigins)
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .AllowCredentials();
+    });
+});
 
 // OpenTelemetry tracing.
 builder.Services.AddOpenTelemetry()
@@ -211,6 +226,8 @@ builder.Services.AddHostedService<StartupNotificationWorker>();
 
 var app = builder.Build();
 
+app.UseCors("DashboardCors");
+
 // Wire live tick listeners (Redis LTP cache + AdaptivePositionMonitor).
 var pipeline = app.Services.GetRequiredService<MarketDataPipeline>();
 var redisState = app.Services.GetRequiredService<IRedisStateService>();
@@ -304,13 +321,15 @@ app.MapPost("/kill", async (IKillSwitchService killSwitch, CancellationToken ct)
 {
     await killSwitch.ExecuteKillSwitchAsync("Manual HTTP /kill endpoint", ct);
     return Results.Ok(new { halted = true });
-});
+}).AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
 
 app.MapPost("/resume", async (IKillSwitchService killSwitch, CancellationToken ct) =>
 {
     await killSwitch.ResumeAsync(ct);
     return Results.Ok(new { halted = false });
-});
+}).AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
+
+app.MapDashboardEndpoints();
 
 var telegramWebhookPath = app.Services.GetRequiredService<IOptions<TelegramOptions>>().Value.WebhookPath;
 app.MapPost(telegramWebhookPath, async (
@@ -358,7 +377,10 @@ static void ApplyEnvOverrides(ConfigurationManager config)
         ["AI_MODEL_ID"] = "Ai:ModelId",
         ["AI_ENDPOINT"] = "Ai:Endpoint",
         ["POSTGRES_CONNECTION_STRING"] = "Infrastructure:PostgresConnectionString",
-        ["REDIS_CONNECTION_STRING"] = "Infrastructure:RedisConnectionString"
+        ["REDIS_CONNECTION_STRING"] = "Infrastructure:RedisConnectionString",
+        ["DASHBOARD_AUTH_TOKEN"] = "Dashboard:AuthToken",
+        ["DASHBOARD_REQUIRE_AUTH_FOR_READS"] = "Dashboard:RequireAuthForReads",
+        ["DASHBOARD_STREAM_INTERVAL_SECONDS"] = "Dashboard:StreamIntervalSeconds"
     };
 
     var overrides = new Dictionary<string, string?>();

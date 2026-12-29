@@ -83,6 +83,12 @@ spec:
                   name: trading-agent-secrets
                   key: OPENAI_OR_GEMINI_API_KEY
                   optional: true
+            - name: DASHBOARD_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: trading-agent-secrets
+                  key: DASHBOARD_AUTH_TOKEN
+                  optional: true
           readinessProbe:
             httpGet:
               path: /health/ready

@@ -1,0 +1,1324 @@
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using TradingAgent.Domain.Configuration;
+using TradingAgent.Domain.Enums;
+using TradingAgent.Domain.Interfaces;
+using TradingAgent.Domain.Models;
+using TradingAgent.Domain.Time;
+using TradingAgent.Host.Services;
+using TradingAgent.Host.Workers;
+using TradingAgent.Strategies;
+
+namespace TradingAgent.Host.Endpoints;
+
+public sealed record ProposalDecisionRequest(string Action);
+public sealed record KillSwitchRequest(string? Reason = null);
+public sealed record LoginRequest(string Token);
+
+public static class DashboardEndpoints
+{
+    private static readonly JsonSerializerOptions SseJsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly object FundsCacheLock = new();
+    private static (DateTime ExpiresAtUtc, FundLimitSnapshot Snapshot)? _cachedFunds;
+
+    public static WebApplication MapDashboardEndpoints(this WebApplication app)
+    {
+        var api = app.MapGroup("/api/v1");
+
+        // Auth endpoints (always public so UI can detect auth mode and log in).
+        api.MapGet("/auth/status", (HttpRequest req, IOptions<DashboardOptions> opt, IClock clock) =>
+        {
+            var dashboardOpt = opt.Value;
+            return Results.Ok(new
+            {
+                authRequired = DashboardAuth.IsConfigured(dashboardOpt),
+                requireAuthForReads = DashboardAuth.IsConfigured(dashboardOpt) && dashboardOpt.RequireAuthForReads,
+                authenticated = DashboardAuth.IsAuthorized(req, dashboardOpt),
+                generatedAtUtc = clock.UtcNow
+            });
+        });
+
+        api.MapPost("/auth/login", (LoginRequest body, HttpResponse res, IOptions<DashboardOptions> opt, IClock clock) =>
+        {
+            var dashboardOpt = opt.Value;
+            if (!DashboardAuth.IsConfigured(dashboardOpt))
+            {
+                return Results.Ok(new { authenticated = true, authRequired = false, generatedAtUtc = clock.UtcNow });
+            }
+
+            if (!DashboardAuth.ValidateToken(body.Token, dashboardOpt.AuthToken))
+            {
+                return Results.Json(new { error = "Invalid access token.", generatedAtUtc = clock.UtcNow },
+                    statusCode: StatusCodes.Status401Unauthorized);
+            }
+
+            res.Cookies.Append(DashboardAuth.CookieName, body.Token.Trim(), new CookieOptions
+            {
+                HttpOnly = true,
+                SameSite = SameSiteMode.Lax,
+                Secure = res.HttpContext.Request.IsHttps,
+                MaxAge = TimeSpan.FromDays(7),
+                Path = "/"
+            });
+
+            return Results.Ok(new { authenticated = true, authRequired = true, generatedAtUtc = clock.UtcNow });
+        });
+
+        api.MapPost("/auth/logout", (HttpResponse res, IClock clock) =>
+        {
+            res.Cookies.Delete(DashboardAuth.CookieName, new CookieOptions { Path = "/" });
+            return Results.Ok(new { authenticated = false, generatedAtUtc = clock.UtcNow });
+        });
+
+        // Read endpoints (protected when Dashboard:AuthToken is set and RequireAuthForReads=true).
+        var read = api.MapGroup("").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: false));
+
+        read.MapGet("/overview", async (
+            IOptions<TradingOptions> tradingOpt,
+            IOptions<RiskOptions> riskOpt,
+            IOptions<StrategyOptions> strategyOpt,
+            IOptions<AiOptions> aiOpt,
+            IOptions<TelegramOptions> tgOpt,
+            IMarketFeedStatus feedStatus,
+            IPositionMonitor monitor,
+            IPositionRepository positionRepo,
+            ITradeProposalRepository proposalRepo,
+            IStrategySignalLogRepository signalRepo,
+            IDhanScripMasterService scripMaster,
+            IRedisStateService redis,
+            IVixProvider vix,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var payload = await BuildOverviewAsync(
+                tradingOpt.Value, riskOpt.Value, strategyOpt.Value, aiOpt.Value, tgOpt.Value,
+                feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
+                scripMaster, redis, vix, clock, ct);
+            return Results.Ok(payload);
+        });
+
+        read.MapGet("/health", async (IDependencyHealthService healthService, bool? refresh, CancellationToken ct) =>
+        {
+            var report = await healthService.CheckAllAsync(bypassCache: refresh == true, ct);
+            return Results.Ok(new
+            {
+                status = report.Status,
+                executionMode = report.ExecutionMode,
+                checkedAtUtc = report.Utc,
+                dependencies = report.Dependencies.Select(kv => new
+                {
+                    name = kv.Key,
+                    status = kv.Value.Status,
+                    critical = kv.Value.Critical,
+                    latencyMs = kv.Value.LatencyMs,
+                    detail = kv.Value.Detail
+                }).ToList()
+            });
+        });
+
+        read.MapGet("/positions", async (
+            int? limit,
+            IPositionMonitor monitor,
+            IPositionRepository positionRepo,
+            IRedisStateService redis,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var nowUtc = clock.UtcNow;
+            var openList = new List<object>();
+            decimal totalUnrealized = 0m;
+
+            foreach (var p in monitor.OpenPositions)
+            {
+                var ltp = await redis.GetLtpAsync(p.OptionSecurityId, ct);
+                var currentPx = ltp ?? p.EntryPrice;
+                var unrealized = (currentPx - p.EntryPrice) * p.RemainingQuantity;
+                var retPct = p.EntryPrice > 0m ? (currentPx - p.EntryPrice) / p.EntryPrice * 100m : 0m;
+                var elapsedMin = Math.Max(0, (nowUtc - p.OpenedAtUtc).TotalMinutes);
+                var timeStopPct = p.TimeStopMinutes > 0 ? Math.Min(100, elapsedMin / p.TimeStopMinutes * 100) : 0;
+                totalUnrealized += unrealized;
+
+                openList.Add(new
+                {
+                    p.PositionId,
+                    p.ProposalId,
+                    p.Underlying,
+                    p.FuturesSecurityId,
+                    p.OptionSecurityId,
+                    p.TradingSymbol,
+                    direction = p.Direction.ToString(),
+                    p.EntryPrice,
+                    currentLtp = currentPx,
+                    hasLiveLtp = ltp.HasValue,
+                    p.InitialQuantity,
+                    p.RemainingQuantity,
+                    p.LotSize,
+                    lotsRemaining = p.RemainingQuantity / Math.Max(1, p.LotSize),
+                    unrealizedPnlInr = Math.Round(unrealized, 2),
+                    returnPct = Math.Round(retPct, 2),
+                    p.StructuralSlFutures,
+                    p.SessionVwapAtEntry,
+                    p.HardSlPrice,
+                    p.Target1Price,
+                    p.HardSlPct,
+                    p.TimeStopMinutes,
+                    p.TimeStopTargetPct,
+                    elapsedMinutes = Math.Round(elapsedMin, 1),
+                    timeStopProgressPct = Math.Round(timeStopPct, 1),
+                    p.BrokerHardSlOrderId,
+                    p.IsTarget1Hit,
+                    p.IsBreakevenMoved,
+                    p.RealizedPnlInr,
+                    p.OpenedAtUtc
+                });
+            }
+
+            IReadOnlyList<PositionState> allRecent = [];
+            string? dbError = null;
+            try
+            {
+                allRecent = await positionRepo.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 500), ct);
+            }
+            catch (Exception ex)
+            {
+                dbError = Truncate(ex.Message);
+            }
+
+            var closed = allRecent.Where(x => x.IsClosed).OrderByDescending(x => x.ClosedAtUtc ?? x.OpenedAtUtc).ToList();
+            var stats = ComputeTradeStats(closed);
+
+            return Results.Ok(new
+            {
+                openPositions = openList,
+                totalUnrealizedPnlInr = Math.Round(totalUnrealized, 2),
+                closedPositions = closed.Select(p => new
+                {
+                    p.PositionId,
+                    p.ProposalId,
+                    p.Underlying,
+                    p.TradingSymbol,
+                    direction = p.Direction.ToString(),
+                    p.EntryPrice,
+                    p.ExitPrice,
+                    p.InitialQuantity,
+                    p.LotSize,
+                    p.HardSlPrice,
+                    p.Target1Price,
+                    p.IsTarget1Hit,
+                    p.IsBreakevenMoved,
+                    p.RealizedPnlInr,
+                    exitReason = p.ExitReason.ToString(),
+                    p.OpenedAtUtc,
+                    p.ClosedAtUtc,
+                    durationMinutes = p.ClosedAtUtc.HasValue
+                        ? Math.Round(Math.Max(0, (p.ClosedAtUtc.Value - p.OpenedAtUtc).TotalMinutes), 1)
+                        : (double?)null
+                }).ToList(),
+                stats,
+                dbError,
+                generatedAtUtc = nowUtc
+            });
+        });
+
+        read.MapGet("/proposals", async (
+            int? limit,
+            string? status,
+            ITradeProposalRepository proposalRepo,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var nowUtc = clock.UtcNow;
+            IReadOnlyList<TradeProposal> proposals = [];
+            string? dbError = null;
+            try
+            {
+                proposals = await proposalRepo.GetRecentAsync(Math.Clamp(limit ?? 50, 1, 200), ct);
+            }
+            catch (Exception ex)
+            {
+                dbError = Truncate(ex.Message);
+            }
+
+            var statusBreakdown = proposals
+                .GroupBy(p => p.Status.ToString())
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+            IEnumerable<TradeProposal> filtered = proposals;
+            if (!string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                filtered = filtered.Where(p => p.Status.ToString().Equals(status, StringComparison.OrdinalIgnoreCase));
+            }
+
+            var items = filtered.Select(p =>
+            {
+                var remainingSec = Math.Max(0, (int)Math.Ceiling((p.ExpiresAtUtc - nowUtc).TotalSeconds));
+                var totalTtlSec = Math.Max(1, (int)Math.Ceiling((p.ExpiresAtUtc - p.CreatedAtUtc).TotalSeconds));
+                return new
+                {
+                    p.ProposalId,
+                    p.SignalId,
+                    p.Underlying,
+                    direction = p.Direction.ToString(),
+                    contract = new
+                    {
+                        p.Contract.SecurityId,
+                        p.Contract.TradingSymbol,
+                        expiryDate = p.Contract.ExpiryDate.ToString("yyyy-MM-dd"),
+                        p.Contract.TradingDaysToExpiry,
+                        p.Contract.StrikePrice,
+                        p.Contract.UseNextWeeklyExpiry,
+                        regime = p.Contract.Regime.ToString(),
+                        p.Contract.Ltp,
+                        p.Contract.Delta,
+                        p.Contract.Gamma,
+                        p.Contract.Theta,
+                        p.Contract.Vega,
+                        p.Contract.ImpliedVolatility,
+                        p.Contract.OpenInterest,
+                        p.Contract.BidAskSpreadPct,
+                        p.Contract.LotSize,
+                        p.Contract.EfficiencyScore,
+                        p.Contract.RecommendedLots,
+                        p.Contract.TimeStopMinutes,
+                        p.Contract.TimeStopTargetPct,
+                        p.Contract.HardSlPct,
+                        p.Contract.TargetOneRrRatio,
+                        p.Contract.SelectionReason
+                    },
+                    p.Quantity,
+                    p.Lots,
+                    p.EntryPrice,
+                    p.HardSlPrice,
+                    p.Target1Price,
+                    p.StructuralSlFutures,
+                    p.MaxRiskInr,
+                    p.AiConfidenceScore,
+                    p.AiRationale,
+                    status = p.Status.ToString(),
+                    isActionable = p.Status == ProposalStatus.Notified && p.ExpiresAtUtc > nowUtc,
+                    remainingSeconds = p.Status == ProposalStatus.Notified ? remainingSec : 0,
+                    totalTtlSeconds = totalTtlSec,
+                    p.CreatedAtUtc,
+                    p.ExpiresAtUtc,
+                    p.DecidedAtUtc,
+                    p.DecisionNotes,
+                    p.TelegramMessageId
+                };
+            }).ToList();
+
+            return Results.Ok(new
+            {
+                items,
+                statusBreakdown,
+                pendingCount = proposals.Count(p => p.Status == ProposalStatus.Notified && p.ExpiresAtUtc > nowUtc),
+                dbError,
+                generatedAtUtc = nowUtc
+            });
+        });
+
+        read.MapGet("/orders", async (
+            int? limit,
+            IOptions<TradingOptions> tradingOpt,
+            IDhanRestClient dhanRest,
+            IOrderAuditRepository auditRepo,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var nowUtc = clock.UtcNow;
+            var mode = tradingOpt.Value.ExecutionMode;
+
+            IReadOnlyList<OrderUpdateEvent> brokerOrders = [];
+            string? brokerError = null;
+            if (mode == ExecutionMode.Live)
+            {
+                try
+                {
+                    brokerOrders = await dhanRest.GetOrderBookAsync(ct);
+                }
+                catch (Exception ex)
+                {
+                    brokerError = Truncate(ex.Message);
+                }
+            }
+
+            IReadOnlyList<OrderAuditRecord> audits = [];
+            string? dbError = null;
+            try
+            {
+                audits = await auditRepo.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 500), ct);
+            }
+            catch (Exception ex)
+            {
+                dbError = Truncate(ex.Message);
+            }
+
+            var statusBreakdown = audits
+                .GroupBy(a => a.Status.ToString())
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+            return Results.Ok(new
+            {
+                executionMode = mode.ToString().ToUpperInvariant(),
+                brokerOrders = brokerOrders.Select(o => new
+                {
+                    o.BrokerOrderId,
+                    o.CorrelationId,
+                    o.SecurityId,
+                    side = o.Side.ToString(),
+                    status = o.Status.ToString(),
+                    o.AverageTradedPrice,
+                    o.FilledQuantity,
+                    o.RemainingQuantity,
+                    o.RejectionReason,
+                    o.UpdatedAtUtc
+                }).ToList(),
+                auditLogs = audits.Select(a => new
+                {
+                    a.AuditId,
+                    a.ProposalId,
+                    a.CorrelationId,
+                    a.BrokerOrderId,
+                    a.SecurityId,
+                    a.TradingSymbol,
+                    side = a.Side.ToString(),
+                    orderType = a.OrderType.ToString(),
+                    a.Quantity,
+                    a.RequestedPrice,
+                    a.TriggerPrice,
+                    a.FillPrice,
+                    status = a.Status.ToString(),
+                    a.ExecutionMode,
+                    a.ErrorMessage,
+                    a.CreatedAtUtc
+                }).ToList(),
+                statusBreakdown,
+                brokerError,
+                dbError,
+                generatedAtUtc = nowUtc
+            });
+        });
+
+        read.MapGet("/signals", async (
+            int? limit,
+            bool? passed,
+            IStrategySignalLogRepository signalRepo,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var nowUtc = clock.UtcNow;
+            IReadOnlyList<StrategySignalLogRecord> signals = [];
+            string? dbError = null;
+            try
+            {
+                signals = await signalRepo.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 500), ct);
+            }
+            catch (Exception ex)
+            {
+                dbError = Truncate(ex.Message);
+            }
+
+            var total = signals.Count;
+            var passedCount = signals.Count(s => s.PassedFilters);
+            var blockedCount = total - passedCount;
+            var avgRvol = total > 0 ? Math.Round(signals.Average(s => s.Rvol), 2) : 0m;
+            var topReasons = signals
+                .GroupBy(s => string.IsNullOrWhiteSpace(s.OutcomeReason) ? (s.PassedFilters ? "Passed" : "Filtered") : s.OutcomeReason)
+                .OrderByDescending(g => g.Count())
+                .Take(8)
+                .Select(g => new { reason = g.Key, count = g.Count(), passed = g.Any(x => x.PassedFilters) })
+                .ToList();
+
+            IEnumerable<StrategySignalLogRecord> filtered = signals;
+            if (passed.HasValue)
+            {
+                filtered = filtered.Where(s => s.PassedFilters == passed.Value);
+            }
+
+            return Results.Ok(new
+            {
+                items = filtered.Select(s => new
+                {
+                    s.LogId,
+                    s.SignalId,
+                    s.StrategyName,
+                    s.Underlying,
+                    direction = s.Direction.ToString(),
+                    s.FuturesPrice,
+                    s.Rvol,
+                    s.Vix,
+                    s.Vix5DaySlope,
+                    s.PassedFilters,
+                    s.OutcomeReason,
+                    s.RecordedAtUtc
+                }).ToList(),
+                summary = new
+                {
+                    total,
+                    passedCount,
+                    blockedCount,
+                    passRatePct = total > 0 ? Math.Round(passedCount * 100m / total, 1) : 0m,
+                    avgRvol,
+                    topReasons
+                },
+                dbError,
+                generatedAtUtc = nowUtc
+            });
+        });
+
+        read.MapGet("/candles", (
+            string? timeframe,
+            int? limit,
+            IOptions<TradingOptions> tradingOpt,
+            IOptions<StrategyOptions> strategyOpt,
+            IDhanScripMasterService scripMaster,
+            ICandleFeed candleFeed,
+            IPositionMonitor monitor,
+            IClock clock) =>
+        {
+            var nowUtc = clock.UtcNow;
+            var todayIst = IstTime.TodayIst(nowUtc);
+            var activeFut = scripMaster.GetCurrentMonthFuture(tradingOpt.Value.PrimaryUnderlying, todayIst);
+            var tf = timeframe?.Trim().ToLowerInvariant() switch
+            {
+                "1m" => CandleTimeframe.OneMinute,
+                "1d" => CandleTimeframe.Daily,
+                _ => CandleTimeframe.FiveMinutes
+            };
+            var tfLabel = tf switch
+            {
+                CandleTimeframe.OneMinute => "1m",
+                CandleTimeframe.Daily => "1d",
+                _ => "5m"
+            };
+
+            if (activeFut is null)
+            {
+                return Results.Ok(new
+                {
+                    securityId = (string?)null,
+                    tradingSymbol = (string?)null,
+                    underlying = tradingOpt.Value.PrimaryUnderlying,
+                    timeframe = tfLabel,
+                    sessionVwap = 0m,
+                    candles = Array.Empty<object>(),
+                    positionLevels = Array.Empty<object>(),
+                    message = "Scrip Master not synced yet — run Sync Market Data once DhanHQ credentials are configured.",
+                    generatedAtUtc = nowUtc
+                });
+            }
+
+            var history = candleFeed.GetHistory(activeFut.SecurityId, tf);
+            var sOpt = strategyOpt.Value;
+            var take = Math.Clamp(limit ?? 150, 20, 400);
+            var indicators = history.Count > 0
+                ? IndicatorCalculator.Compute(
+                    history,
+                    sOpt.BollingerPeriod, sOpt.BollingerStdDev,
+                    sOpt.KeltnerPeriod, sOpt.KeltnerAtrMultiplier,
+                    sOpt.EmaTrendPeriod, sOpt.EmaRunnerPeriod,
+                    sOpt.AtrPeriod)
+                : null;
+            var vwap = candleFeed.GetSessionVwap(activeFut.SecurityId);
+
+            var startIdx = Math.Max(0, history.Count - take);
+            var enriched = new List<object>(history.Count - startIdx);
+            for (var i = startIdx; i < history.Count; i++)
+            {
+                var c = history[i];
+                var bb = indicators?.BollingerBands[i];
+                var kc = indicators?.KeltnerChannels[i];
+                var e9 = indicators?.Ema9[i].Ema;
+                var e20 = indicators?.Ema20[i].Ema;
+                var atr5 = indicators?.Atr5[i].Atr;
+                var rvol = IndicatorCalculator.ComputeRvol(history, i, sOpt.VolumeSmaPeriod);
+                var isSqueezed = bb?.UpperBand is not null && bb.LowerBand is not null
+                                 && kc?.UpperBand is not null && kc.LowerBand is not null
+                                 && bb.UpperBand.Value < kc.UpperBand.Value
+                                 && bb.LowerBand.Value > kc.LowerBand.Value;
+
+                enriched.Add(new
+                {
+                    timeUtc = c.OpenTimeUtc,
+                    unixSeconds = new DateTimeOffset(DateTime.SpecifyKind(c.OpenTimeUtc, DateTimeKind.Utc)).ToUnixTimeSeconds(),
+                    c.Open,
+                    c.High,
+                    c.Low,
+                    c.Close,
+                    c.Volume,
+                    c.IsClosed,
+                    ema9 = e9.HasValue ? Math.Round((decimal)e9.Value, 2) : (decimal?)null,
+                    ema20 = e20.HasValue ? Math.Round((decimal)e20.Value, 2) : (decimal?)null,
+                    bbUpper = bb?.UpperBand.HasValue == true ? Math.Round((decimal)bb.UpperBand.Value, 2) : (decimal?)null,
+                    bbLower = bb?.LowerBand.HasValue == true ? Math.Round((decimal)bb.LowerBand.Value, 2) : (decimal?)null,
+                    kcUpper = kc?.UpperBand.HasValue == true ? Math.Round((decimal)kc.UpperBand.Value, 2) : (decimal?)null,
+                    kcLower = kc?.LowerBand.HasValue == true ? Math.Round((decimal)kc.LowerBand.Value, 2) : (decimal?)null,
+                    atr5 = atr5.HasValue ? Math.Round((decimal)atr5.Value, 2) : (decimal?)null,
+                    rvol,
+                    isSqueezed
+                });
+            }
+
+            var positionLevels = monitor.OpenPositions
+                .Where(p => p.Underlying.Equals(tradingOpt.Value.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase))
+                .Select(p => new
+                {
+                    p.TradingSymbol,
+                    direction = p.Direction.ToString(),
+                    p.StructuralSlFutures,
+                    p.SessionVwapAtEntry
+                })
+                .ToList();
+
+            return Results.Ok(new
+            {
+                securityId = activeFut.SecurityId,
+                tradingSymbol = activeFut.TradingSymbol,
+                underlying = tradingOpt.Value.PrimaryUnderlying,
+                timeframe = tfLabel,
+                sessionVwap = Math.Round(vwap, 2),
+                lastCandleAtUtc = history.Count > 0 ? history[^1].OpenTimeUtc : (DateTime?)null,
+                candles = enriched,
+                positionLevels,
+                message = history.Count == 0 ? "No candles received yet (waiting for live ticks or historical warm-up)." : null,
+                generatedAtUtc = nowUtc
+            });
+        });
+
+        read.MapGet("/option-chain", (
+            IOptions<TradingOptions> tradingOpt,
+            IOptions<StrategyOptions> strategyOpt,
+            IOptionChainSnapshotStore oiStore,
+            IClock clock) =>
+        {
+            var nowUtc = clock.UtcNow;
+            var underlying = tradingOpt.Value.PrimaryUnderlying;
+            var snapshot = oiStore.GetLatest(underlying);
+            if (snapshot is null)
+            {
+                return Results.Ok(new
+                {
+                    available = false,
+                    underlying,
+                    message = "No Option Chain snapshot yet (polls every 60s during 09:15–15:00 IST when DhanHQ is configured).",
+                    strikes = Array.Empty<object>(),
+                    generatedAtUtc = nowUtc
+                });
+            }
+
+            var atm = snapshot.GetAtmStrike();
+            var sOpt = strategyOpt.Value;
+            var oiCe = oiStore.EvaluateOiUnwinding(underlying, snapshot.UnderlyingLastPrice, TradeDirection.LongCE, sOpt.OiLookbackMinutes, sOpt.OiAdditionDominanceRatio);
+            var oiPe = oiStore.EvaluateOiUnwinding(underlying, snapshot.UnderlyingLastPrice, TradeDirection.ShortPE, sOpt.OiLookbackMinutes, sOpt.OiAdditionDominanceRatio);
+
+            var grouped = snapshot.Strikes
+                .GroupBy(s => s.StrikePrice)
+                .OrderBy(g => g.Key)
+                .Select(g =>
+                {
+                    var ce = g.FirstOrDefault(x => x.OptionType == OptionType.Call);
+                    var pe = g.FirstOrDefault(x => x.OptionType == OptionType.Put);
+                    return new
+                    {
+                        strikePrice = g.Key,
+                        isAtm = g.Key == atm,
+                        call = ce is null ? null : MapStrike(ce),
+                        put = pe is null ? null : MapStrike(pe)
+                    };
+                })
+                .ToList();
+
+            var totalCallOi = snapshot.Strikes.Where(s => s.OptionType == OptionType.Call).Sum(s => s.OpenInterest);
+            var totalPutOi = snapshot.Strikes.Where(s => s.OptionType == OptionType.Put).Sum(s => s.OpenInterest);
+            var totalCallVol = snapshot.Strikes.Where(s => s.OptionType == OptionType.Call).Sum(s => s.Volume);
+            var totalPutVol = snapshot.Strikes.Where(s => s.OptionType == OptionType.Put).Sum(s => s.Volume);
+            var pcrOi = totalCallOi > 0 ? Math.Round((decimal)totalPutOi / totalCallOi, 2) : 0m;
+            var pcrVol = totalCallVol > 0 ? Math.Round((decimal)totalPutVol / totalCallVol, 2) : 0m;
+            var maxPain = ComputeMaxPainStrike(snapshot.Strikes);
+            var atmCe = snapshot.FindStrike(atm, OptionType.Call);
+            var atmPe = snapshot.FindStrike(atm, OptionType.Put);
+            var atmIv = atmCe is not null && atmPe is not null
+                ? Math.Round((atmCe.ImpliedVolatility + atmPe.ImpliedVolatility) / 2m, 2)
+                : atmCe?.ImpliedVolatility ?? atmPe?.ImpliedVolatility ?? 0m;
+
+            return Results.Ok(new
+            {
+                available = true,
+                snapshot.Underlying,
+                expiryDate = snapshot.ExpiryDate.ToString("yyyy-MM-dd"),
+                snapshot.UnderlyingLastPrice,
+                atmStrike = atm,
+                maxPainStrike = maxPain,
+                atmIv,
+                totalCallOi,
+                totalPutOi,
+                totalCallVol,
+                totalPutVol,
+                pcrOi,
+                pcrVolume = pcrVol,
+                oiCatalystCe = new { oiCe.IsCatalystPresent, oiCe.CallOiChange15m, oiCe.PutOiChange15m, oiCe.Reason },
+                oiCatalystPe = new { oiPe.IsCatalystPresent, oiPe.CallOiChange15m, oiPe.PutOiChange15m, oiPe.Reason },
+                capturedAtUtc = snapshot.CapturedAtUtc,
+                strikes = grouped,
+                generatedAtUtc = nowUtc
+            });
+        });
+
+        read.MapGet("/funds", async (
+            bool? refresh,
+            IOptions<DhanOptions> dhanOpt,
+            IDhanRestClient dhanRest,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var nowUtc = clock.UtcNow;
+            if (string.IsNullOrWhiteSpace(dhanOpt.Value.AccessToken) || string.IsNullOrWhiteSpace(dhanOpt.Value.ClientId))
+            {
+                return Results.Ok(new
+                {
+                    configured = false,
+                    available = false,
+                    message = "DhanHQ credentials not configured.",
+                    generatedAtUtc = nowUtc
+                });
+            }
+
+            if (refresh != true)
+            {
+                lock (FundsCacheLock)
+                {
+                    if (_cachedFunds is { } cached && nowUtc < cached.ExpiresAtUtc)
+                    {
+                        return Results.Ok(new
+                        {
+                            configured = true,
+                            available = true,
+                            cached = true,
+                            cached.Snapshot.AvailableBalance,
+                            cached.Snapshot.UtilizedMargin,
+                            cached.Snapshot.CollateralAmount,
+                            cached.Snapshot.WithdrawableBalance,
+                            capturedAtUtc = cached.Snapshot.CapturedAtUtc,
+                            generatedAtUtc = nowUtc
+                        });
+                    }
+                }
+            }
+
+            try
+            {
+                var snap = await dhanRest.GetFundLimitAsync(ct);
+                lock (FundsCacheLock)
+                {
+                    _cachedFunds = (nowUtc.AddSeconds(15), snap);
+                }
+
+                return Results.Ok(new
+                {
+                    configured = true,
+                    available = true,
+                    cached = false,
+                    snap.AvailableBalance,
+                    snap.UtilizedMargin,
+                    snap.CollateralAmount,
+                    snap.WithdrawableBalance,
+                    capturedAtUtc = snap.CapturedAtUtc,
+                    generatedAtUtc = nowUtc
+                });
+            }
+            catch (Exception ex)
+            {
+                return Results.Ok(new
+                {
+                    configured = true,
+                    available = false,
+                    message = Truncate(ex.Message),
+                    generatedAtUtc = nowUtc
+                });
+            }
+        });
+
+        read.MapGet("/config", (
+            IOptions<TradingOptions> tradingOpt,
+            IOptions<RiskOptions> riskOpt,
+            IOptions<StrategyOptions> strategyOpt,
+            IOptions<DhanOptions> dhanOpt,
+            IOptions<TelegramOptions> tgOpt,
+            IOptions<AiOptions> aiOpt,
+            IOptions<InfrastructureOptions> infraOpt,
+            IOptions<DashboardOptions> dashOpt,
+            IClock clock) =>
+        {
+            var t = tradingOpt.Value;
+            var r = riskOpt.Value;
+            var s = strategyOpt.Value;
+            var d = dhanOpt.Value;
+            var tg = tgOpt.Value;
+            var a = aiOpt.Value;
+            var i = infraOpt.Value;
+            var db = dashOpt.Value;
+
+            return Results.Ok(new
+            {
+                trading = new
+                {
+                    executionMode = t.ExecutionMode.ToString().ToUpperInvariant(),
+                    t.PrimaryUnderlying,
+                    t.PrimarySpotSecurityId,
+                    t.PrimarySpotSegment,
+                    t.IndiaVixSecurityId,
+                    t.BankNiftySecurityId,
+                    t.DefaultNiftyLotSize,
+                    t.EnableStockBasket,
+                    t.StockBasketSymbols,
+                    t.ProposalTtlSeconds,
+                    t.OptionChainPollIntervalSeconds,
+                    scripMasterSyncTimeIst = t.ScripMasterSyncTimeIst.ToString("HH:mm"),
+                    tokenHealthCheckTimeIst = t.TokenHealthCheckTimeIst.ToString("HH:mm"),
+                    hardSquareOffTimeIst = t.HardSquareOffTimeIst.ToString("HH:mm")
+                },
+                risk = new
+                {
+                    r.CapitalInr,
+                    r.MaxRiskPerTradePct,
+                    r.MaxDailyDrawdownPct,
+                    r.MaxSlippagePct,
+                    r.MaxConsecutiveLosses,
+                    r.MaxOpenPositions,
+                    r.SymbolCooldownMinutes,
+                    r.AllowOneLotFloorOverride,
+                    r.BacktestCostPerLotRoundTripInr
+                },
+                strategy = new
+                {
+                    s.Name,
+                    morningWindow = $"{s.MorningWindowStartIst:HH:mm}–{s.MorningWindowEndIst:HH:mm} IST",
+                    afternoonWindow = $"{s.AfternoonWindowStartIst:HH:mm}–{s.AfternoonWindowEndIst:HH:mm} IST",
+                    s.BollingerPeriod,
+                    s.BollingerStdDev,
+                    s.KeltnerPeriod,
+                    s.KeltnerAtrMultiplier,
+                    s.EmaTrendPeriod,
+                    s.EmaRunnerPeriod,
+                    s.VolumeSmaPeriod,
+                    s.AtrPeriod,
+                    s.MinConsecutiveSqueezeBars,
+                    s.SqueezeLookbackBars,
+                    s.LongCandleCloseMinRatio,
+                    s.ShortCandleCloseMaxRatio,
+                    s.MinRvol,
+                    s.ExplosiveRvol,
+                    s.OiAdditionDominanceRatio,
+                    s.OiLookbackMinutes,
+                    s.LowVixThreshold,
+                    s.BlockTradesBelowLowVix,
+                    s.HighVixThreshold,
+                    s.HighVixStopWidenFactor,
+                    s.MinOptionOpenInterest,
+                    s.MaxBidAskSpreadPct
+                },
+                integrations = new
+                {
+                    dhan = new
+                    {
+                        hasCredentials = !string.IsNullOrWhiteSpace(d.ClientId) && !string.IsNullOrWhiteSpace(d.AccessToken),
+                        d.RestBaseUrl,
+                        d.MarketFeedWsUrl,
+                        d.OrderUpdateWsUrl,
+                        d.OrderRateLimitPerSecond,
+                        d.DataRateLimitPerSecond,
+                        d.OptionChainMinIntervalMs,
+                        d.WsHeartbeatWatchdogSeconds,
+                        d.UseStopLossLimitOnOptions,
+                        d.StopLossLimitBufferPct
+                    },
+                    telegram = new
+                    {
+                        configured = !string.IsNullOrWhiteSpace(tg.BotToken) && tg.OwnerChatId != 0,
+                        hasSecretToken = !string.IsNullOrWhiteSpace(tg.SecretToken),
+                        tg.PollingMode,
+                        tg.WebhookPath
+                    },
+                    ai = new
+                    {
+                        a.Enabled,
+                        a.Provider,
+                        a.ModelId,
+                        hasApiKey = !string.IsNullOrWhiteSpace(a.ApiKey),
+                        a.TimeoutSeconds
+                    },
+                    infrastructure = new
+                    {
+                        postgresConfigured = !string.IsNullOrWhiteSpace(i.PostgresConnectionString),
+                        redisConfigured = !string.IsNullOrWhiteSpace(i.RedisConnectionString),
+                        i.AutoMigrateDatabase,
+                        i.ProposalSweeperIntervalSeconds
+                    },
+                    dashboard = new
+                    {
+                        authEnabled = DashboardAuth.IsConfigured(db),
+                        db.RequireAuthForReads,
+                        db.StreamIntervalSeconds
+                    }
+                },
+                generatedAtUtc = clock.UtcNow
+            });
+        });
+
+        // Server-Sent Events (SSE) stream pushing live overview updates with timestamps.
+        read.MapGet("/stream", async (
+            HttpContext httpContext,
+            IOptions<DashboardOptions> dashOpt,
+            IOptions<TradingOptions> tradingOpt,
+            IOptions<RiskOptions> riskOpt,
+            IOptions<StrategyOptions> strategyOpt,
+            IOptions<AiOptions> aiOpt,
+            IOptions<TelegramOptions> tgOpt,
+            IMarketFeedStatus feedStatus,
+            IPositionMonitor monitor,
+            IPositionRepository positionRepo,
+            ITradeProposalRepository proposalRepo,
+            IStrategySignalLogRepository signalRepo,
+            IDhanScripMasterService scripMaster,
+            IRedisStateService redis,
+            IVixProvider vix,
+            IClock clock) =>
+        {
+            var ct = httpContext.RequestAborted;
+            httpContext.Response.Headers.ContentType = "text/event-stream";
+            httpContext.Response.Headers.CacheControl = "no-cache";
+            httpContext.Response.Headers.Connection = "keep-alive";
+            httpContext.Response.Headers["X-Accel-Buffering"] = "no";
+
+            var interval = TimeSpan.FromSeconds(Math.Clamp(dashOpt.Value.StreamIntervalSeconds, 1, 15));
+
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var overview = await BuildOverviewAsync(
+                        tradingOpt.Value, riskOpt.Value, strategyOpt.Value, aiOpt.Value, tgOpt.Value,
+                        feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
+                        scripMaster, redis, vix, clock, ct);
+
+                    var json = JsonSerializer.Serialize(overview, SseJsonOptions);
+                    await httpContext.Response.WriteAsync($"event: overview\ndata: {json}\n\n", ct);
+                    await httpContext.Response.Body.FlushAsync(ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Keep stream alive across transient errors.
+                }
+
+                try
+                {
+                    await Task.Delay(interval, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        // Write / Interactive user control endpoints (ALWAYS protected when Dashboard:AuthToken is set).
+        var write = api.MapGroup("").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
+
+        write.MapPost("/proposals/{proposalId:guid}/decision", async (
+            Guid proposalId,
+            ProposalDecisionRequest body,
+            IProposalOrchestrator orchestrator,
+            ITradeProposalRepository proposalRepo,
+            IOptions<TelegramOptions> tgOpt,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var action = body.Action?.Trim().ToLowerInvariant();
+            if (action is not ("approve" or "half" or "reject"))
+            {
+                return Results.BadRequest(new { error = "Invalid action. Expected 'approve', 'half', or 'reject'." });
+            }
+
+            var existing = await proposalRepo.GetByIdAsync(proposalId, ct);
+            if (existing is null)
+            {
+                return Results.NotFound(new { error = "Proposal not found.", proposalId });
+            }
+
+            var approved = action is "approve" or "half";
+            var halfQty = action == "half";
+            await orchestrator.HandleUserDecisionAsync(proposalId, approved, halfQty, tgOpt.Value.OwnerChatId, ct);
+
+            var updated = await proposalRepo.GetByIdAsync(proposalId, ct);
+            return Results.Ok(new
+            {
+                proposalId,
+                action,
+                status = updated?.Status.ToString(),
+                decisionNotes = updated?.DecisionNotes,
+                decidedAtUtc = updated?.DecidedAtUtc,
+                generatedAtUtc = clock.UtcNow
+            });
+        });
+
+        write.MapPost("/positions/squareoff", async (
+            IPositionMonitor monitor,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var openCount = monitor.OpenPositions.Count;
+            if (openCount > 0)
+            {
+                await monitor.SquareOffAllAsync(ExitReason.ManualKillSwitch, ct);
+            }
+
+            return Results.Ok(new
+            {
+                squaredOffCount = openCount,
+                remainingOpenCount = monitor.OpenPositions.Count,
+                generatedAtUtc = clock.UtcNow
+            });
+        });
+
+        write.MapPost("/system/kill", async (
+            KillSwitchRequest? body,
+            IKillSwitchService killSwitch,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var reason = string.IsNullOrWhiteSpace(body?.Reason)
+                ? "Web dashboard emergency kill switch"
+                : body!.Reason!.Trim();
+            await killSwitch.ExecuteKillSwitchAsync(reason, ct);
+            return Results.Ok(new { halted = true, reason, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapPost("/system/resume", async (
+            IKillSwitchService killSwitch,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            await killSwitch.ResumeAsync(ct);
+            return Results.Ok(new { halted = false, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapPost("/system/sync", async (
+            IMarketSyncTrigger marketSync,
+            IDhanScripMasterService scripMaster,
+            IVixProvider vix,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var todayIst = IstTime.TodayIst(clock.UtcNow);
+            var ok = await marketSync.RunScripMasterAndWarmupAsync(todayIst, ct);
+            return Results.Ok(new
+            {
+                succeeded = ok,
+                instrumentsCount = scripMaster.AllInstruments.Count,
+                lastSyncedAtUtc = scripMaster.LastSyncedAtUtc,
+                currentVix = vix.CurrentVix,
+                vixRegimeLabel = vix.RegimeLabel,
+                generatedAtUtc = clock.UtcNow
+            });
+        });
+
+        return app;
+    }
+
+    private static async Task<object> BuildOverviewAsync(
+        TradingOptions tOpt,
+        RiskOptions rOpt,
+        StrategyOptions sOpt,
+        AiOptions aiOpt,
+        TelegramOptions tgOpt,
+        IMarketFeedStatus feedStatus,
+        IPositionMonitor monitor,
+        IPositionRepository positionRepo,
+        ITradeProposalRepository proposalRepo,
+        IStrategySignalLogRepository signalRepo,
+        IDhanScripMasterService scripMaster,
+        IRedisStateService redis,
+        IVixProvider vix,
+        IClock clock,
+        CancellationToken ct)
+    {
+        var nowUtc = clock.UtcNow;
+        var nowIst = IstTime.ToIst(nowUtc);
+        var todayIst = IstTime.TodayIst(nowUtc);
+        var timeIst = IstTime.TimeOfDayIst(nowUtc);
+
+        var (halted, haltReason) = await redis.GetSystemHaltedAsync(ct);
+        var realizedPnl = await redis.GetDailyPnlAsync(todayIst, ct);
+        var consecutiveLosses = await redis.GetConsecutiveLossesAsync(todayIst, ct);
+        var cooldownActive = await redis.IsInCooldownAsync(tOpt.PrimaryUnderlying, ct);
+
+        decimal unrealizedPnl = 0m;
+        foreach (var pos in monitor.OpenPositions)
+        {
+            var ltp = await redis.GetLtpAsync(pos.OptionSecurityId, ct);
+            if (ltp.HasValue)
+            {
+                unrealizedPnl += (ltp.Value - pos.EntryPrice) * pos.RemainingQuantity;
+            }
+        }
+
+        var totalPnl = realizedPnl + unrealizedPnl;
+        var maxDrawdownInr = rOpt.CapitalInr * rOpt.MaxDailyDrawdownPct;
+        var drawdownUsedInr = totalPnl < 0m ? Math.Abs(totalPnl) : 0m;
+        var drawdownUsedPct = maxDrawdownInr > 0m ? Math.Min(100m, Math.Round(drawdownUsedInr / maxDrawdownInr * 100m, 1)) : 0m;
+
+        var activeFut = scripMaster.GetCurrentMonthFuture(tOpt.PrimaryUnderlying, todayIst);
+        decimal? futuresLtp = activeFut is not null ? await redis.GetLtpAsync(activeFut.SecurityId, ct) : null;
+        decimal? spotLtp = await redis.GetLtpAsync(tOpt.PrimarySpotSecurityId, ct);
+
+        var pendingCount = 0;
+        DateTime? latestProposalAtUtc = null;
+        DateTime? latestSignalAtUtc = null;
+        string? latestSignalSummary = null;
+        var closedCount = 0;
+        var winRatePct = 0m;
+        var recentProposalStatus = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            var recentProposals = await proposalRepo.GetRecentAsync(50, ct);
+            pendingCount = recentProposals.Count(p => p.Status == ProposalStatus.Notified && p.ExpiresAtUtc > nowUtc);
+            latestProposalAtUtc = recentProposals.FirstOrDefault()?.CreatedAtUtc;
+            foreach (var g in recentProposals.GroupBy(p => p.Status.ToString()))
+            {
+                recentProposalStatus[g.Key] = g.Count();
+            }
+        }
+        catch { /* DB optional in offline mode */ }
+
+        try
+        {
+            var recentSignals = await signalRepo.GetRecentAsync(1, ct);
+            if (recentSignals.Count > 0)
+            {
+                var s = recentSignals[0];
+                latestSignalAtUtc = s.RecordedAtUtc;
+                latestSignalSummary = $"{s.Direction} @ {s.FuturesPrice:0.0} (RVOL {s.Rvol:0.00}) — {s.OutcomeReason}";
+            }
+        }
+        catch { /* DB optional in offline mode */ }
+
+        try
+        {
+            var recentPositions = await positionRepo.GetRecentAsync(100, ct);
+            var closed = recentPositions.Where(p => p.IsClosed).ToList();
+            closedCount = closed.Count;
+            if (closedCount > 0)
+            {
+                winRatePct = Math.Round(closed.Count(p => p.RealizedPnlInr > 0m) * 100m / closedCount, 1);
+            }
+        }
+        catch { /* DB optional in offline mode */ }
+
+        var isWeekday = nowIst.DayOfWeek is not DayOfWeek.Saturday and not DayOfWeek.Sunday;
+        var inMorning = isWeekday && timeIst >= sOpt.MorningWindowStartIst && timeIst <= sOpt.MorningWindowEndIst;
+        var inAfternoon = isWeekday && timeIst >= sOpt.AfternoonWindowStartIst && timeIst <= sOpt.AfternoonWindowEndIst;
+        var sessionState = !isWeekday ? "Weekend Closed"
+            : timeIst < new TimeOnly(9, 15) ? "Pre-Market"
+            : (inMorning || inAfternoon) ? "Entry Window Active"
+            : timeIst < tOpt.HardSquareOffTimeIst ? "Monitoring Only"
+            : timeIst <= new TimeOnly(15, 30) ? "Square-Off / Closing"
+            : "Market Closed";
+
+        return new
+        {
+            executionMode = tOpt.ExecutionMode.ToString().ToUpperInvariant(),
+            isSystemHalted = halted,
+            haltReason,
+            cooldownActive,
+            sessionState,
+            serverTimeUtc = nowUtc,
+            serverTimeIst = nowIst.ToString("yyyy-MM-dd HH:mm:ss"),
+            feeds = new
+            {
+                marketFeedConnected = feedStatus.IsMarketFeedConnected,
+                orderFeedConnected = feedStatus.IsOrderFeedConnected,
+                lastMarketTickAtUtc = feedStatus.LastMarketTickAtUtc,
+                lastMarketDisconnectCode = feedStatus.LastMarketDisconnectCode
+            },
+            instruments = new
+            {
+                primaryUnderlying = tOpt.PrimaryUnderlying,
+                activeFutureSymbol = activeFut?.TradingSymbol,
+                activeFutureSecurityId = activeFut?.SecurityId,
+                futuresLtp,
+                spotLtp,
+                scripMasterCount = scripMaster.AllInstruments.Count,
+                scripMasterLastSyncedAtUtc = scripMaster.LastSyncedAtUtc
+            },
+            pnl = new
+            {
+                realizedInr = Math.Round(realizedPnl, 2),
+                unrealizedInr = Math.Round(unrealizedPnl, 2),
+                totalInr = Math.Round(totalPnl, 2),
+                capitalInr = rOpt.CapitalInr,
+                maxRiskPerTradeInr = Math.Round(rOpt.CapitalInr * rOpt.MaxRiskPerTradePct, 2),
+                maxDailyDrawdownInr = Math.Round(maxDrawdownInr, 2),
+                drawdownUsedInr = Math.Round(drawdownUsedInr, 2),
+                drawdownUsedPct,
+                returnOnCapitalPct = rOpt.CapitalInr > 0m ? Math.Round(totalPnl / rOpt.CapitalInr * 100m, 2) : 0m
+            },
+            risk = new
+            {
+                consecutiveLosses,
+                maxConsecutiveLosses = rOpt.MaxConsecutiveLosses,
+                openPositions = monitor.OpenPositions.Count,
+                maxOpenPositions = rOpt.MaxOpenPositions
+            },
+            vix = new
+            {
+                current = vix.CurrentVix,
+                slope5Day = vix.Vix5DaySlope,
+                regimeLabel = vix.RegimeLabel,
+                lowThreshold = sOpt.LowVixThreshold,
+                highThreshold = sOpt.HighVixThreshold
+            },
+            activity = new
+            {
+                pendingProposalsCount = pendingCount,
+                latestProposalAtUtc,
+                latestSignalAtUtc,
+                latestSignalSummary,
+                closedTradesCount = closedCount,
+                winRatePct,
+                recentProposalStatus
+            },
+            services = new
+            {
+                aiEnabled = aiOpt.Enabled && !string.IsNullOrWhiteSpace(aiOpt.ApiKey),
+                aiModel = $"{aiOpt.Provider} / {aiOpt.ModelId}",
+                telegramConfigured = !string.IsNullOrWhiteSpace(tgOpt.BotToken) && tgOpt.OwnerChatId != 0
+            },
+            generatedAtUtc = nowUtc
+        };
+    }
+
+    private static object ComputeTradeStats(IReadOnlyList<PositionState> closed)
+    {
+        if (closed.Count == 0)
+        {
+            return new
+            {
+                totalTrades = 0,
+                wins = 0,
+                losses = 0,
+                winRatePct = 0m,
+                totalRealizedPnlInr = 0m,
+                avgWinInr = 0m,
+                avgLossInr = 0m,
+                profitFactor = 0m,
+                bestTradeInr = 0m,
+                worstTradeInr = 0m,
+                dailyPnlSeries = Array.Empty<object>()
+            };
+        }
+
+        var wins = closed.Where(p => p.RealizedPnlInr > 0m).ToList();
+        var losses = closed.Where(p => p.RealizedPnlInr < 0m).ToList();
+        var grossProfit = wins.Sum(p => p.RealizedPnlInr);
+        var grossLoss = Math.Abs(losses.Sum(p => p.RealizedPnlInr));
+
+        decimal cumulative = 0m;
+        var dailySeries = closed
+            .GroupBy(p => IstTime.TodayIst(p.ClosedAtUtc ?? p.OpenedAtUtc))
+            .OrderBy(g => g.Key)
+            .Select(g =>
+            {
+                var dayPnl = g.Sum(p => p.RealizedPnlInr);
+                cumulative += dayPnl;
+                return new
+                {
+                    dateIst = g.Key.ToString("yyyy-MM-dd"),
+                    realizedPnlInr = Math.Round(dayPnl, 2),
+                    cumulativePnlInr = Math.Round(cumulative, 2),
+                    trades = g.Count(),
+                    wins = g.Count(p => p.RealizedPnlInr > 0m)
+                };
+            })
+            .ToList();
+
+        return new
+        {
+            totalTrades = closed.Count,
+            wins = wins.Count,
+            losses = losses.Count,
+            winRatePct = Math.Round(wins.Count * 100m / closed.Count, 1),
+            totalRealizedPnlInr = Math.Round(closed.Sum(p => p.RealizedPnlInr), 2),
+            avgWinInr = wins.Count > 0 ? Math.Round(wins.Average(p => p.RealizedPnlInr), 2) : 0m,
+            avgLossInr = losses.Count > 0 ? Math.Round(losses.Average(p => p.RealizedPnlInr), 2) : 0m,
+            profitFactor = grossLoss > 0m ? Math.Round(grossProfit / grossLoss, 2) : (grossProfit > 0m ? 99m : 0m),
+            bestTradeInr = Math.Round(closed.Max(p => p.RealizedPnlInr), 2),
+            worstTradeInr = Math.Round(closed.Min(p => p.RealizedPnlInr), 2),
+            dailyPnlSeries = dailySeries
+        };
+    }
+
+    private static object MapStrike(OptionStrikeData s) => new
+    {
+        s.SecurityId,
+        s.LastPrice,
+        s.AveragePrice,
+        s.ImpliedVolatility,
+        s.OpenInterest,
+        oiChange = s.OpenInterest - s.PreviousOpenInterest,
+        s.PreviousOpenInterest,
+        s.Volume,
+        s.TopBidPrice,
+        s.TopBidQuantity,
+        s.TopAskPrice,
+        s.TopAskQuantity,
+        bidAskSpreadPct = s.BidAskSpreadPct == decimal.MaxValue ? 0m : Math.Round(s.BidAskSpreadPct * 100m, 3),
+        s.PreviousClosePrice,
+        greeks = s.Greeks is null ? null : new
+        {
+            s.Greeks.Delta,
+            s.Greeks.Theta,
+            s.Greeks.Gamma,
+            s.Greeks.Vega
+        }
+    };
+
+    private static decimal ComputeMaxPainStrike(IReadOnlyList<OptionStrikeData> strikes)
+    {
+        var distinct = strikes.Select(s => s.StrikePrice).Distinct().OrderBy(x => x).ToList();
+        if (distinct.Count == 0) return 0m;
+
+        decimal bestStrike = distinct[0];
+        decimal minPain = decimal.MaxValue;
+
+        foreach (var expiryPrice in distinct)
+        {
+            decimal pain = 0m;
+            foreach (var s in strikes)
+            {
+                if (s.OptionType == OptionType.Call && expiryPrice > s.StrikePrice)
+                    pain += (expiryPrice - s.StrikePrice) * s.OpenInterest;
+                else if (s.OptionType == OptionType.Put && expiryPrice < s.StrikePrice)
+                    pain += (s.StrikePrice - expiryPrice) * s.OpenInterest;
+            }
+
+            if (pain < minPain)
+            {
+                minPain = pain;
+                bestStrike = expiryPrice;
+            }
+        }
+
+        return bestStrike;
+    }
+
+    private static string Truncate(string msg, int maxLen = 220)
+    {
+        if (string.IsNullOrWhiteSpace(msg)) return "unknown error";
+        msg = msg.ReplaceLineEndings(" ").Trim();
+        return msg.Length > maxLen ? msg[..maxLen] + "..." : msg;
+    }
+}

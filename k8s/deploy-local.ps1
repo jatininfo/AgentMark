@@ -4,6 +4,7 @@
 #>
 param(
     [string]$ImageTag = "agentmark/trading-agent:local",
+    [string]$DashboardImageTag = "agentmark/dashboard:local",
     [switch]$SkipBuild
 )
 
@@ -25,7 +26,10 @@ if ($Context -ne "docker-desktop") {
 if (-not $SkipBuild) {
     Write-Host "==> Building Docker image $ImageTag ..." -ForegroundColor Cyan
     docker build -t $ImageTag -f Dockerfile .
-    if ($LASTEXITCODE -ne 0) { throw "Docker build failed." }
+    if ($LASTEXITCODE -ne 0) { throw "Docker build failed for trading-agent." }
+    Write-Host "==> Building Dashboard image $DashboardImageTag ..." -ForegroundColor Cyan
+    docker build -t $DashboardImageTag -f web/Dockerfile ./web
+    if ($LASTEXITCODE -ne 0) { throw "Docker build failed for dashboard." }
 }
 
 Write-Host "==> Ensuring namespace trading-agent exists..." -ForegroundColor Cyan
@@ -49,7 +53,7 @@ elseif (Test-Path $EnvFile) {
         if ($idx -lt 1) { continue }
         $k = $trimmed.Substring(0, $idx).Trim()
         $v = $trimmed.Substring($idx + 1).Trim()
-        if ($k -in @("POSTGRES_PASSWORD", "DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_SECRET_TOKEN", "TELEGRAM_OWNER_CHAT_ID", "OPENAI_OR_GEMINI_API_KEY")) {
+        if ($k -in @("POSTGRES_PASSWORD", "DHAN_CLIENT_ID", "DHAN_ACCESS_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_SECRET_TOKEN", "TELEGRAM_OWNER_CHAT_ID", "OPENAI_OR_GEMINI_API_KEY", "DASHBOARD_AUTH_TOKEN")) {
             $SecretArgs += "--from-literal=$k=$v"
             if ($k -eq "POSTGRES_PASSWORD") { $HasPgPass = $true }
         }
@@ -71,15 +75,17 @@ else {
 Write-Host "==> Applying Kubernetes manifests (kustomize)..." -ForegroundColor Cyan
 kubectl apply -k k8s/
 
-Write-Host "==> Waiting for PostgreSQL, Redis, and TradingAgent rollouts..." -ForegroundColor Cyan
+Write-Host "==> Waiting for PostgreSQL, Redis, TradingAgent, and Dashboard rollouts..." -ForegroundColor Cyan
 kubectl rollout status statefulset/postgres -n trading-agent --timeout=120s
 kubectl rollout status deployment/redis -n trading-agent --timeout=120s
 kubectl rollout status deployment/trading-agent -n trading-agent --timeout=180s
+kubectl rollout status deployment/dashboard -n trading-agent --timeout=120s
 
 Write-Host ""
 Write-Host "==> Deployment complete! Current resources:" -ForegroundColor Green
 kubectl get pods,svc,pvc -n trading-agent
 Write-Host ""
+Write-Host "Dashboard UI : http://localhost:3000" -ForegroundColor Green
 Write-Host "Health check : http://localhost:8080/health" -ForegroundColor Green
 Write-Host "Status check : http://localhost:8080/status" -ForegroundColor Green
 Write-Host "Logs         : kubectl logs -n trading-agent -l app=trading-agent -f" -ForegroundColor Green

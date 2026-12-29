@@ -179,6 +179,19 @@ public sealed class PostgresStrategySignalLogRepository : IStrategySignalLogRepo
         });
         await db.SaveChangesAsync(ct);
     }
+
+    public async Task<IReadOnlyList<StrategySignalLogRecord>> GetRecentAsync(int limit = 100, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var items = await db.StrategySignalLogs.AsNoTracking()
+            .OrderByDescending(x => x.RecordedAtUtc)
+            .Take(Math.Clamp(limit, 1, 500))
+            .ToListAsync(ct);
+        return items.Select(e => new StrategySignalLogRecord(
+            e.LogId, e.SignalId, e.StrategyName, e.Underlying, e.Direction,
+            e.FuturesPrice, e.Rvol, e.Vix, e.Vix5DaySlope, e.PassedFilters,
+            e.OutcomeReason, e.RecordedAtUtc)).ToList();
+    }
 }
 
 public sealed class PostgresPositionRepository : IPositionRepository
@@ -231,6 +244,16 @@ public sealed class PostgresPositionRepository : IPositionRepository
     {
         await using var db = await _factory.CreateDbContextAsync(ct);
         var items = await db.Positions.AsNoTracking().Where(x => !x.IsClosed).ToListAsync(ct);
+        return items.Select(ToDomain).ToList();
+    }
+
+    public async Task<IReadOnlyList<PositionState>> GetRecentAsync(int limit = 100, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var items = await db.Positions.AsNoTracking()
+            .OrderByDescending(x => x.OpenedAtUtc)
+            .Take(Math.Clamp(limit, 1, 500))
+            .ToListAsync(ct);
         return items.Select(ToDomain).ToList();
     }
 

@@ -12,3 +12,5 @@ TestResults
 .vs
 .vscode
 .idea
+web/node_modules
+web/dist

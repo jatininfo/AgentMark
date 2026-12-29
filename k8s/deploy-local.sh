@@ -2,6 +2,7 @@
 set -euo pipefail
 
 IMAGE_TAG="${IMAGE_TAG:-agentmark/trading-agent:local}"
+DASHBOARD_IMAGE_TAG="${DASHBOARD_IMAGE_TAG:-agentmark/dashboard:local}"
 SKIP_BUILD="${1:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -18,6 +19,8 @@ fi
 if [[ "${SKIP_BUILD}" != "--skip-build" ]]; then
   echo "==> Building Docker image ${IMAGE_TAG}..."
   docker build -t "${IMAGE_TAG}" -f Dockerfile .
+  echo "==> Building Dashboard image ${DASHBOARD_IMAGE_TAG}..."
+  docker build -t "${DASHBOARD_IMAGE_TAG}" -f web/Dockerfile ./web
 fi
 
 echo "==> Ensuring namespace trading-agent exists..."
@@ -36,7 +39,7 @@ elif [[ -f .env ]]; then
     key="${line%%=*}"
     val="${line#*=}"
     case "$key" in
-      POSTGRES_PASSWORD|DHAN_CLIENT_ID|DHAN_ACCESS_TOKEN|TELEGRAM_BOT_TOKEN|TELEGRAM_SECRET_TOKEN|TELEGRAM_OWNER_CHAT_ID|OPENAI_OR_GEMINI_API_KEY)
+      POSTGRES_PASSWORD|DHAN_CLIENT_ID|DHAN_ACCESS_TOKEN|TELEGRAM_BOT_TOKEN|TELEGRAM_SECRET_TOKEN|TELEGRAM_OWNER_CHAT_ID|OPENAI_OR_GEMINI_API_KEY|DASHBOARD_AUTH_TOKEN)
         ARGS+=("--from-literal=${key}=${val}")
         [[ "$key" == "POSTGRES_PASSWORD" ]] && HAS_PG_PASS=1
         ;;
@@ -62,11 +65,13 @@ echo "==> Waiting for rollouts..."
 kubectl rollout status statefulset/postgres -n trading-agent --timeout=120s
 kubectl rollout status deployment/redis -n trading-agent --timeout=120s
 kubectl rollout status deployment/trading-agent -n trading-agent --timeout=180s
+kubectl rollout status deployment/dashboard -n trading-agent --timeout=120s
 
 echo ""
 echo "==> Deployment complete!"
 kubectl get pods,svc,pvc -n trading-agent
 echo ""
+echo "Dashboard UI : http://localhost:3000"
 echo "Health check : http://localhost:8080/health"
 echo "Status check : http://localhost:8080/status"
 echo "Logs         : kubectl logs -n trading-agent -l app=trading-agent -f"

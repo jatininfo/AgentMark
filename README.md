@@ -25,7 +25,8 @@ DhanTradingAgent.sln
 │   ├── TradingAgent.Execution/       # DynamicStrikeSelector, PositionSizing, PreTradeRiskGate, AdaptivePositionMonitor,
 │   │                                 # PaperExecutionAdapter, DhanLiveExecutionAdapter, ProposalOrchestrator, KillSwitch
 │   ├── TradingAgent.Infrastructure/  # PostgreSQL DbContext/Repositories, RedisStateService, TelegramHitlService, Sweeper
-│   └── TradingAgent.Host/            # ASP.NET Core Host, Telegram Webhook, /kill, /status, /health, scheduled workers
+│   └── TradingAgent.Host/            # ASP.NET Core Host, /api/v1/* + SSE stream, Telegram Webhook, /kill, /status, /health
+├── web/                              # Open-source React 19 + TS + Vite + Lightweight Charts + Recharts dashboard (Nginx)
 └── tests/
     ├── TradingAgent.UnitTests/       # xUnit test suite covering hot path, strategy, strikes, risk gate, parsing & AI fallback
     └── TradingAgent.Backtest/        # Historical 5m Futures + Rolling Option replay CLI (with --demo mode)
@@ -47,29 +48,35 @@ See [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) for full credential s
    dotnet run --project tests/TradingAgent.Backtest -c Release -- --demo --days 30
    ```
 
-3. **Run Directly as Local `.NET` Process:**
+3. **Run Directly as Local `.NET` Process (+ optional Vite Dashboard dev server):**
    ```powershell
    .\run-local.ps1          # One-click: loads .env, starts Postgres/Redis, runs app
    .\run-local.ps1 -Watch   # Same with hot reload
+   ```
+   ```bash
+   # Optional frontend hot-reload dev server (http://localhost:5173)
+   cd web && npm install && npm run dev
    ```
    *(Or start `docker compose up -d postgres redis` and press **F5** in VS/Rider/VS Code — `Development` auto-loads `.env` and uses `appsettings.Development.json`.)*
 
 4. **Run with Docker Desktop Kubernetes (Local):**
    ```powershell
-   .\k8s\deploy-local.ps1   # Windows PowerShell
+   .\k8s\deploy-local.ps1   # Windows PowerShell (API :8080, Dashboard :3000)
    ```
    ```bash
-   ./k8s/deploy-local.sh    # macOS / Linux
+   ./k8s/deploy-local.sh    # macOS / Linux (API :8080, Dashboard :3000)
    ```
 
-5. **Run with Docker Compose (Full Stack):**
+5. **Run with Docker Compose (Full Stack + Web Dashboard):**
    ```bash
    docker compose up --build -d
-   curl http://localhost:8080/health
-   curl http://localhost:8080/status
+   # Web Dashboard : http://localhost:3000
+   curl http://localhost:8081/health
+   curl http://localhost:8081/status
    ```
 
 ## Safety Defaults
 - `EXECUTION_MODE=PAPER` is the default everywhere (`appsettings.json`, `.env.example`, `Dockerfile`, `docker-compose.yml`, `k8s/configmap.yaml`).
 - `POST /v2/orders` uses a **non-retrying** `HttpClient` and reconciles ambiguous failures via `GET /v2/orders/external/{correlationId}`.
-- Every live execution requires Telegram inline button confirmation by `TELEGRAM_OWNER_CHAT_ID` + Redis lock + `PreTradeRiskGate` checks (`TTL`, `<= 3%` slippage, drawdown, consecutive losses, cooldown, margin).
+- Every live execution requires Telegram inline button confirmation by `TELEGRAM_OWNER_CHAT_ID` (or authenticated Web Dashboard HITL action) + Redis lock + `PreTradeRiskGate` checks (`TTL`, `<= 3%` slippage, drawdown, consecutive losses, cooldown, margin).
+- Set `DASHBOARD_AUTH_TOKEN` in `.env` / Kubernetes Secret before exposing the dashboard beyond localhost (protects `/api/v1/*`, `/kill`, and `/resume`).

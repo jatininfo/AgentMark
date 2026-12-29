@@ -132,12 +132,14 @@ public interface IOrderAuditRepository
 public interface IStrategySignalLogRepository
 {
     Task AddAsync(StrategySignalLogRecord record, CancellationToken ct = default);
+    Task<IReadOnlyList<StrategySignalLogRecord>> GetRecentAsync(int limit = 100, CancellationToken ct = default);
 }
 
 public interface IPositionRepository
 {
     Task UpsertAsync(PositionState position, CancellationToken ct = default);
     Task<IReadOnlyList<PositionState>> GetOpenPositionsAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<PositionState>> GetRecentAsync(int limit = 100, CancellationToken ct = default);
     Task<PositionState?> GetByIdAsync(Guid positionId, CancellationToken ct = default);
 }
 

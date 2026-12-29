@@ -54,6 +54,17 @@ services:
     ports:
       - "127.0.0.1:8081:8080"
 
+  dashboard:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: trading-agent-dashboard
+    restart: unless-stopped
+    depends_on:
+      - trading-agent
+    ports:
+      - "127.0.0.1:3000:80"
+
 volumes:
   pgdata:
   redisdata:

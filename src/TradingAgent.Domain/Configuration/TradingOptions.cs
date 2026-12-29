@@ -130,3 +130,20 @@ public sealed class InfrastructureOptions
     public bool AutoMigrateDatabase { get; set; } = true;
     public int ProposalSweeperIntervalSeconds { get; set; } = 15;
 }
+
+public sealed class DashboardOptions
+{
+    public const string SectionName = "Dashboard";
+
+    /// <summary>When non-empty, protects dashboard API write/read endpoints and /kill, /resume.</summary>
+    public string AuthToken { get; set; } = string.Empty;
+    public bool RequireAuthForReads { get; set; } = true;
+    public int StreamIntervalSeconds { get; set; } = 2;
+    public string[] AllowedCorsOrigins { get; set; } =
+    [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000"
+    ];
+}
