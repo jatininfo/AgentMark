@@ -69,4 +69,21 @@ public sealed class DotEnvLoaderTests
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void HasExplicitProcessOverride_DistinguishesProcessOverrideFromAmbientUserMachineValues()
+    {
+        var key = $"TEST_AMBIENT_{Guid.NewGuid():N}";
+        try
+        {
+            Environment.SetEnvironmentVariable(key, "stale-user-token");
+            Assert.False(DotEnvLoader.HasExplicitProcessOverride(key, userValue: "stale-user-token", machineValue: null));
+            Assert.False(DotEnvLoader.HasExplicitProcessOverride(key, userValue: null, machineValue: "stale-user-token"));
+            Assert.True(DotEnvLoader.HasExplicitProcessOverride(key, userValue: "other", machineValue: "other2"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(key, null);
+        }
+    }
 }

@@ -62,12 +62,17 @@ public sealed class StrategyExecutionWorker : BackgroundService
     }
 }
 
+public interface IMarketSyncTrigger
+{
+    Task<bool> RunScripMasterAndWarmupAsync(DateOnly todayIst, CancellationToken ct);
+}
+
 /// <summary>
 /// Runs daily IST operational jobs from spec §5.1 & §4.6:
 /// 08:30 Scrip Master sync + Futures warm-up, 08:40 Token health check,
 /// periodic Option Chain polling (for 15m OI unwinding history), and 15:15 hard intraday square-off.
 /// </summary>
-public sealed class MarketScheduleWorker : BackgroundService
+public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
 {
     private static readonly int[] WarmupRetrySeconds = [30, 60, 120, 300];
 
@@ -302,18 +307,18 @@ public sealed class MarketScheduleWorker : BackgroundService
 }
 
 /// <summary>
-/// Registers Telegram bot menu commands (/health, /status, /kill) and sends a startup health notification
+/// Registers Telegram bot menu commands and sends a startup health notification
 /// summarizing all dependency connections once background workers have had a brief moment to initialize.
 /// </summary>
 public sealed class StartupNotificationWorker : BackgroundService
 {
-    private readonly TradingAgent.Host.Services.DependencyHealthService _healthService;
-    private readonly TradingAgent.Infrastructure.Telegram.TelegramHitlService _telegram;
+    private readonly TradingAgent.Host.Services.IDependencyHealthService _healthService;
+    private readonly TradingAgent.Infrastructure.Telegram.ITelegramBotMessenger _telegram;
     private readonly ILogger<StartupNotificationWorker> _logger;
 
     public StartupNotificationWorker(
-        TradingAgent.Host.Services.DependencyHealthService healthService,
-        TradingAgent.Infrastructure.Telegram.TelegramHitlService telegram,
+        TradingAgent.Host.Services.IDependencyHealthService healthService,
+        TradingAgent.Infrastructure.Telegram.ITelegramBotMessenger telegram,
         ILogger<StartupNotificationWorker> logger)
     {
         _healthService = healthService;

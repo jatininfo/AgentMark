@@ -170,6 +170,30 @@ public sealed class DhanConnectionFixesTests
             SystemClock.Instance,
             NullLogger<MarketScheduleWorker>.Instance);
 
+    [Fact]
+    public void ParseChartArrays_ParsesScientificNotationTimestamps()
+    {
+        const string json = """
+            {
+              "open": [25800.0, 25665.0],
+              "high": [25810.0, 25680.0],
+              "low": [25639.6, 25650.0],
+              "close": [25665.0, 25670.5],
+              "volume": [219180.0, 12000.0],
+              "timestamp": [1.7978247E9, 1.797825E9]
+            }
+            """;
+        using var doc = JsonDocument.Parse(json);
+
+        var candles = DhanRestClient.ParseChartArrays(doc.RootElement, "58875", CandleTimeframe.FiveMinutes);
+
+        Assert.Equal(2, candles.Count);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1797824700).UtcDateTime, candles[0].OpenTimeUtc);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1797825000).UtcDateTime, candles[1].OpenTimeUtc);
+        Assert.Equal(25665.0m, candles[0].Close);
+        Assert.Equal(219180L, candles[0].Volume);
+    }
+
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

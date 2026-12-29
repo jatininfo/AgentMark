@@ -138,6 +138,19 @@ public sealed class PostgresOrderAuditRepository : IOrderAuditRepository
             e.TradingSymbol, e.Side, e.OrderType, e.Quantity, e.RequestedPrice,
             e.TriggerPrice, e.FillPrice, e.Status, e.ExecutionMode, e.ErrorMessage, e.CreatedAtUtc)).ToList();
     }
+
+    public async Task<IReadOnlyList<OrderAuditRecord>> GetRecentAsync(int limit = 15, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var items = await db.OrderAuditLogs.AsNoTracking()
+            .OrderByDescending(x => x.CreatedAtUtc)
+            .Take(limit)
+            .ToListAsync(ct);
+        return items.Select(e => new OrderAuditRecord(
+            e.AuditId, e.ProposalId, e.CorrelationId, e.BrokerOrderId, e.SecurityId,
+            e.TradingSymbol, e.Side, e.OrderType, e.Quantity, e.RequestedPrice,
+            e.TriggerPrice, e.FillPrice, e.Status, e.ExecutionMode, e.ErrorMessage, e.CreatedAtUtc)).ToList();
+    }
 }
 
 public sealed class PostgresStrategySignalLogRepository : IStrategySignalLogRepository

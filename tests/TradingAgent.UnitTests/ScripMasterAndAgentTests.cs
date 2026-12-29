@@ -132,6 +132,27 @@ public sealed class ScripMasterAndAgentTests
     }
 
     [Fact]
+    public void DhanOrderUpdateWorker_DecodesBinaryDisconnectPackets_AndTrimsNullTerminators()
+    {
+        // 5-byte binary disconnect packet from wss://api-order-update.dhan.co: [50, 10, 0, 0x28, 0x03] => code 808
+        byte[] orderUpdateDisconnect = [0x32, 0x0A, 0x00, 0x28, 0x03];
+        Assert.True(DhanOrderUpdateWorker.TryParseBinaryDisconnectCode(orderUpdateDisconnect, out var code808));
+        Assert.Equal((short)808, code808);
+
+        // 10-byte binary disconnect packet: code 807 at offset 8..9
+        byte[] marketDisconnect = [0x32, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x27, 0x03];
+        Assert.True(DhanOrderUpdateWorker.TryParseBinaryDisconnectCode(marketDisconnect, out var code807));
+        Assert.Equal((short)807, code807);
+
+        Assert.False(DhanOrderUpdateWorker.TryParseBinaryDisconnectCode([0x7B, 0x22, 0x44, 0x61, 0x74], out _));
+
+        var nullPadded = "{\"Data\":{\"orderNo\":\"9988\",\"securityId\":\"42528\",\"txnType\":\"S\",\"status\":\"TRADED\",\"avgTradedPrice\":100.0,\"filledQty\":65,\"remainingQuantity\":0}}\0";
+        var evt = DhanOrderUpdateWorker.ParseOrderUpdateJson(nullPadded, DateTime.UtcNow);
+        Assert.NotNull(evt);
+        Assert.Equal("9988", evt!.BrokerOrderId);
+    }
+
+    [Fact]
     public void SemanticKernelAgent_ParsesMarkdownFencedJson_AndFallsBackWhenNoKey()
     {
         var fenced = """

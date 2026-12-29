@@ -1,0 +1,77 @@
+# Docker commands
+#
+# This file is a developer reference. Run the commands from the repository root.
+# Docker Desktop must be running and Docker Compose v2 must be available.
+
+# Verify Docker and Compose
+docker --version
+docker compose version
+
+# Optional: create the local environment file before starting the application.
+# Keep secrets in .env; do not commit that file.
+Copy-Item .env.example .env
+
+# Validate the Compose file and show the resolved configuration.
+docker compose config
+
+# Start only the infrastructure services (useful when running the .NET host from Visual Studio).
+docker compose up -d postgres redis
+
+# Build the application image and start the complete stack in the background.
+docker compose up --build -d
+
+# Rebuild without using Docker's build cache, then start the complete stack.
+docker compose build --no-cache trading-agent
+docker compose up -d postgres redis trading-agent
+
+# Start or redeploy only the application after a source-code change.
+docker compose up -d --build --force-recreate trading-agent
+
+# Confirm container status and health-check state.
+docker compose ps
+docker inspect --format '{{.State.Health.Status}}' trading-agent-postgres
+docker inspect --format '{{.State.Health.Status}}' trading-agent-redis
+
+# Check application health and status from PowerShell.
+Invoke-WebRequest http://localhost:8081/health | Select-Object -ExpandProperty Content
+Invoke-WebRequest http://localhost:8081/status | Select-Object -ExpandProperty Content
+
+# Follow logs for the whole stack or for one service.
+docker compose logs -f
+docker compose logs -f trading-agent
+docker compose logs --tail=200 trading-agent
+
+# Restart the application without rebuilding its image.
+docker compose restart trading-agent
+
+# Stop containers while retaining the PostgreSQL and Redis volumes.
+docker compose stop
+
+# Stop and remove containers and the Compose network, retaining volumes.
+docker compose down
+
+# Stop and remove containers, the network, and persisted PostgreSQL/Redis data.
+# WARNING: this permanently deletes local database and Redis data.
+docker compose down --volumes
+
+# Open a shell in the running application container.
+docker compose exec trading-agent /bin/sh
+
+# Open PostgreSQL and Redis clients in their respective containers.
+docker compose exec postgres psql -U trader -d trading_agent
+docker compose exec redis redis-cli
+
+# Build the application image without starting containers.
+docker build --tag trading-agent:local --file Dockerfile .
+
+# Run an already-built application image directly (the Compose setup is preferred
+# because it also starts PostgreSQL and Redis with the required networking).
+docker run --rm --name trading-agent-host --publish 127.0.0.1:8081:8080 --env EXECUTION_MODE=PAPER trading-agent:local
+
+# Remove unused Docker resources after confirming they are not needed.
+docker image prune
+docker system prune
+
+# Application endpoints when using Docker Compose:
+#   http://localhost:8081/health
+#   http://localhost:8081/status

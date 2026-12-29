@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +17,7 @@ namespace TradingAgent.DhanClient;
 public sealed class DhanOrderUpdateWorker : BackgroundService
 {
     private static readonly int[] BackoffSeconds = [1, 2, 4, 8, 16, 30];
+    private static readonly TimeSpan ConnectionLimitBackoff = TimeSpan.FromSeconds(120);
 
     private readonly DhanOptions _options;
     private readonly IPositionMonitor _positionMonitor;
@@ -49,7 +52,29 @@ public sealed class DhanOrderUpdateWorker : BackgroundService
         {
             try
             {
-                await RunLoopAsync(stoppingToken);
+                var disconnectCode = await RunLoopAsync(stoppingToken);
+                if (disconnectCode.HasValue)
+                {
+                    var (action, reason) = DhanMarketFeedWorker.ClassifyDisconnectCode(disconnectCode.Value);
+                    if (action == DisconnectAction.StopReconnecting)
+                    {
+                        _logger.LogCritical(
+                            "Dhan order update fatal disconnect code={Code} ({Reason}). Stopping reconnect loop; update credentials/subscription and restart.",
+                            disconnectCode.Value, reason);
+                        return;
+                    }
+
+                    attempt++;
+                    var dcDelay = action == DisconnectAction.LongBackoff
+                        ? ConnectionLimitBackoff
+                        : TimeSpan.FromSeconds(BackoffSeconds[Math.Min(attempt - 1, BackoffSeconds.Length - 1)]);
+                    _logger.LogWarning(
+                        "Dhan order update stream disconnect code={Code} ({Reason}); reconnecting in {DelaySeconds}s",
+                        disconnectCode.Value, reason, (int)dcDelay.TotalSeconds);
+                    await Task.Delay(dcDelay, stoppingToken);
+                    continue;
+                }
+
                 attempt = 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -67,7 +92,7 @@ public sealed class DhanOrderUpdateWorker : BackgroundService
         }
     }
 
-    private async Task RunLoopAsync(CancellationToken ct)
+    private async Task<short?> RunLoopAsync(CancellationToken ct)
     {
         using var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
@@ -90,22 +115,35 @@ public sealed class DhanOrderUpdateWorker : BackgroundService
         IsConnected = true;
         _logger.LogInformation("Connected to DhanHQ Order Update WebSocket");
 
-        var buffer = new byte[16 * 1024];
-        var sb = new StringBuilder();
+        var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        using var messageBuffer = new MemoryStream(1024);
         try
         {
             while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
-                sb.Clear();
-                WebSocketReceiveResult result;
+                messageBuffer.SetLength(0);
+                ValueWebSocketReceiveResult result;
                 do
                 {
-                    result = await socket.ReceiveAsync(buffer, ct);
-                    if (result.MessageType == WebSocketMessageType.Close) return;
-                    sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                    result = await socket.ReceiveAsync(buffer.AsMemory(), ct);
+                    if (result.MessageType == WebSocketMessageType.Close) return null;
+                    messageBuffer.Write(buffer, 0, result.Count);
                 } while (!result.EndOfMessage);
 
-                var update = ParseOrderUpdateJson(sb.ToString(), _clock.UtcNow);
+                if (result.MessageType == WebSocketMessageType.Binary)
+                {
+                    if (TryParseBinaryDisconnectCode(messageBuffer, out var dcCode))
+                    {
+                        _logger.LogError("Dhan order update stream sent binary disconnect code={Code}", dcCode);
+                        return dcCode;
+                    }
+                    continue;
+                }
+
+                if (result.MessageType != WebSocketMessageType.Text) continue;
+
+                var json = Encoding.UTF8.GetString(messageBuffer.GetBuffer(), 0, (int)messageBuffer.Length);
+                var update = ParseOrderUpdateJson(json, _clock.UtcNow);
                 if (update is not null)
                 {
                     await _positionMonitor.OnOrderUpdateAsync(update, ct);
@@ -115,11 +153,34 @@ public sealed class DhanOrderUpdateWorker : BackgroundService
         finally
         {
             IsConnected = false;
+            ArrayPool<byte>.Shared.Return(buffer);
         }
+
+        return null;
+    }
+
+    private static bool TryParseBinaryDisconnectCode(MemoryStream messageBuffer, out short disconnectCode) =>
+        TryParseBinaryDisconnectCode(messageBuffer.GetBuffer().AsSpan(0, (int)messageBuffer.Length), out disconnectCode);
+
+    public static bool TryParseBinaryDisconnectCode(ReadOnlySpan<byte> frame, out short disconnectCode)
+    {
+        disconnectCode = 0;
+        // Dhan sends binary disconnect frames starting with ResponseCode=50 ('2'):
+        // 5-byte Order Update format [50, len(2), code(2)] or 10-byte Market Feed format.
+        if (frame.Length < 5 || frame[0] != (byte)DhanFeedResponseCode.Disconnect)
+        {
+            return false;
+        }
+
+        var codeOffset = frame.Length >= DhanBinaryPacketDecoder.DisconnectPacketLength ? 8 : 3;
+        disconnectCode = BinaryPrimitives.ReadInt16LittleEndian(frame.Slice(codeOffset, 2));
+        return true;
     }
 
     public static OrderUpdateEvent? ParseOrderUpdateJson(string json, DateTime utcNow)
     {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        json = json.Trim('\0', ' ', '\t', '\r', '\n');
         if (string.IsNullOrWhiteSpace(json)) return null;
 
         try

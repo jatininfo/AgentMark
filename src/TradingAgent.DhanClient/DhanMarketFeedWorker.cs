@@ -149,6 +149,7 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
         await socket.ConnectAsync(wsUri, ct);
         IsConnected = true;
         LastTickAtUtc = DateTime.UtcNow;
+        _logger.LogInformation("Connected to DhanHQ Market Feed WebSocket");
 
         await ResubscribeAllAsync(ct);
 

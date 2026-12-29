@@ -3,6 +3,7 @@
     "TradingAgent.Host": {
       "commandName": "Project",
       "launchBrowser": true,
+      "launchUrl": "health",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
       },

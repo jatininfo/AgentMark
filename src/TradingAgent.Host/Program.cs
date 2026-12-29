@@ -59,10 +59,16 @@ builder.Services.Configure<InfrastructureOptions>(builder.Configuration.GetSecti
 // OpenTelemetry tracing.
 builder.Services.AddOpenTelemetry()
     .ConfigureResource(r => r.AddService("DhanTradingAgent"))
-    .WithTracing(t => t
-        .AddAspNetCoreInstrumentation()
-        .AddHttpClientInstrumentation()
-        .AddOtlpExporter());
+    .WithTracing(t =>
+    {
+        t.AddAspNetCoreInstrumentation()
+         .AddHttpClientInstrumentation();
+
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT")))
+        {
+            t.AddOtlpExporter();
+        }
+    });
 
 // Core clock & state.
 builder.Services.AddSingleton<IClock>(SystemClock.Instance);
@@ -106,9 +112,18 @@ builder.Services.AddHttpClient("DhanOrderClient", (sp, client) =>
     client.Timeout = TimeSpan.FromSeconds(Math.Max(5, opt.HttpTimeoutSeconds));
 });
 
-builder.Services.AddHttpClient<IDhanScripMasterService, DhanScripMasterService>(client =>
+builder.Services.AddHttpClient("DhanScripMasterClient", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(60);
+});
+builder.Services.AddSingleton<IDhanScripMasterService>(sp =>
+{
+    var factory = sp.GetRequiredService<IHttpClientFactory>();
+    return new DhanScripMasterService(
+        factory.CreateClient("DhanScripMasterClient"),
+        sp.GetRequiredService<IOptions<DhanOptions>>(),
+        sp.GetRequiredService<IClock>(),
+        sp.GetRequiredService<ILogger<DhanScripMasterService>>());
 });
 
 builder.Services.AddSingleton<IDhanRestClient>(sp =>
@@ -180,12 +195,18 @@ builder.Services.AddSingleton<IAiEnrichmentAgent, SemanticKernelEnrichmentAgent>
 builder.Services.AddSingleton<TelegramHitlService>();
 builder.Services.AddSingleton<ITelegramHitlService>(sp => sp.GetRequiredService<TelegramHitlService>());
 builder.Services.AddSingleton<ITelegramHealthCheck>(sp => sp.GetRequiredService<TelegramHitlService>());
+builder.Services.AddSingleton<ITelegramBotMessenger>(sp => sp.GetRequiredService<TelegramHitlService>());
+builder.Services.AddSingleton<TelegramUpdateHandler>();
 builder.Services.AddHostedService<ProposalExpirySweeper>();
+builder.Services.AddHostedService<TelegramPollingWorker>();
 
 // Host health & orchestration workers.
 builder.Services.AddSingleton<DependencyHealthService>();
+builder.Services.AddSingleton<IDependencyHealthService>(sp => sp.GetRequiredService<DependencyHealthService>());
+builder.Services.AddSingleton<MarketScheduleWorker>();
+builder.Services.AddSingleton<IMarketSyncTrigger>(sp => sp.GetRequiredService<MarketScheduleWorker>());
 builder.Services.AddHostedService<StrategyExecutionWorker>();
-builder.Services.AddHostedService<MarketScheduleWorker>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MarketScheduleWorker>());
 builder.Services.AddHostedService<StartupNotificationWorker>();
 
 var app = builder.Build();
@@ -251,6 +272,16 @@ app.MapGet("/status", async (
     var pnl = await redis.GetDailyPnlAsync(today, ct);
     var losses = await redis.GetConsecutiveLossesAsync(today, ct);
 
+    decimal unrealizedPnl = 0m;
+    foreach (var pos in monitor.OpenPositions)
+    {
+        var ltp = await redis.GetLtpAsync(pos.OptionSecurityId, ct);
+        if (ltp.HasValue)
+        {
+            unrealizedPnl += (ltp.Value - pos.EntryPrice) * pos.RemainingQuantity;
+        }
+    }
+
     var snapshot = new SystemStatusSnapshot(
         tradingOpt.Value.ExecutionMode,
         halted,
@@ -259,7 +290,7 @@ app.MapGet("/status", async (
         feedStatus.IsOrderFeedConnected,
         monitor.OpenPositions.Count,
         pnl,
-        0m,
+        unrealizedPnl,
         losses,
         vix.CurrentVix,
         vix.Vix5DaySlope,
@@ -286,16 +317,7 @@ app.MapPost(telegramWebhookPath, async (
     HttpRequest httpRequest,
     Update update,
     IOptions<TelegramOptions> tgOpt,
-    IProposalOrchestrator orchestrator,
-    IKillSwitchService killSwitch,
-    TelegramHitlService telegramService,
-    DependencyHealthService healthService,
-    IMarketFeedStatus feedStatus,
-    IPositionMonitor monitor,
-    IRedisStateService redis,
-    IVixProvider vix,
-    IOptions<TradingOptions> tradingOpt,
-    IClock clock,
+    TelegramUpdateHandler handler,
     CancellationToken ct) =>
 {
     var secret = tgOpt.Value.SecretToken;
@@ -308,91 +330,7 @@ app.MapPost(telegramWebhookPath, async (
         }
     }
 
-    async Task SendStatusAsync()
-    {
-        var today = IstTime.TodayIst(clock.UtcNow);
-        var (halted, haltReason) = await redis.GetSystemHaltedAsync(ct);
-        var pnl = await redis.GetDailyPnlAsync(today, ct);
-        var losses = await redis.GetConsecutiveLossesAsync(today, ct);
-
-        await telegramService.SendAlertAsync(
-            $"📊 STATUS ({tradingOpt.Value.ExecutionMode})\n" +
-            $"Halted: {halted} {(haltReason is null ? "" : $"({haltReason})")}\n" +
-            $"Feed: Market={(feedStatus.IsMarketFeedConnected ? "UP" : "DOWN")} | Orders={(feedStatus.IsOrderFeedConnected ? "UP" : "DOWN")}\n" +
-            $"Open Positions: {monitor.OpenPositions.Count}\n" +
-            $"Daily P&L: ₹{pnl:+0.00;-0.00;0.00} | Consecutive Losses: {losses}\n" +
-            $"VIX: {vix.CurrentVix:0.00} (5D: {vix.Vix5DaySlope:+0.00;-0.00;0.00}, {vix.RegimeLabel})",
-            ct);
-    }
-
-    if (update.CallbackQuery is { } callback)
-    {
-        if (callback.From.Id != tgOpt.Value.OwnerChatId)
-        {
-            // Drop unauthorized traffic silently per spec §8.1.
-            return Results.Ok();
-        }
-
-        if (string.Equals(callback.Data, "HEALTH:REFRESH", StringComparison.OrdinalIgnoreCase))
-        {
-            var report = await healthService.CheckAllAsync(bypassCache: true, ct);
-            var text = DependencyHealthService.FormatTelegramReport(report, isStartup: false);
-            if (callback.Message is not null)
-            {
-                await telegramService.UpdateHealthReportAsync(callback.Message.MessageId, text, ct);
-            }
-            else
-            {
-                await telegramService.SendHealthReportAsync(text, ct);
-            }
-            return Results.Ok();
-        }
-
-        if (string.Equals(callback.Data, "SYSTEM:STATUS", StringComparison.OrdinalIgnoreCase))
-        {
-            await SendStatusAsync();
-            return Results.Ok();
-        }
-
-        var parsed = TelegramHitlService.ParseCallbackData(callback.Data);
-        if (parsed is not null)
-        {
-            var (action, proposalId) = parsed.Value;
-            switch (action)
-            {
-                case "APPROVE":
-                    await orchestrator.HandleUserDecisionAsync(proposalId, approved: true, halfQuantity: false, callback.From.Id, ct);
-                    break;
-                case "HALF":
-                    await orchestrator.HandleUserDecisionAsync(proposalId, approved: true, halfQuantity: true, callback.From.Id, ct);
-                    break;
-                case "REJECT":
-                    await orchestrator.HandleUserDecisionAsync(proposalId, approved: false, halfQuantity: false, callback.From.Id, ct);
-                    break;
-            }
-        }
-        return Results.Ok();
-    }
-
-    if (update.Message is { Text: not null } msg && msg.Chat.Id == tgOpt.Value.OwnerChatId)
-    {
-        var cmd = msg.Text.Trim().Split(' ', 2)[0].Split('@', 2)[0].ToLowerInvariant();
-        if (cmd == "/kill")
-        {
-            await killSwitch.ExecuteKillSwitchAsync("Telegram /kill command", ct);
-        }
-        else if (cmd == "/status")
-        {
-            await SendStatusAsync();
-        }
-        else if (cmd == "/health")
-        {
-            var report = await healthService.CheckAllAsync(bypassCache: true, ct);
-            var text = DependencyHealthService.FormatTelegramReport(report, isStartup: false);
-            await telegramService.SendHealthReportAsync(text, ct);
-        }
-    }
-
+    await handler.HandleUpdateAsync(update, ct);
     return Results.Ok();
 });
 
@@ -414,6 +352,7 @@ static void ApplyEnvOverrides(ConfigurationManager config)
         ["TELEGRAM_BOT_TOKEN"] = "Telegram:BotToken",
         ["TELEGRAM_SECRET_TOKEN"] = "Telegram:SecretToken",
         ["TELEGRAM_OWNER_CHAT_ID"] = "Telegram:OwnerChatId",
+        ["TELEGRAM_POLLING_MODE"] = "Telegram:PollingMode",
         ["OPENAI_OR_GEMINI_API_KEY"] = "Ai:ApiKey",
         ["AI_PROVIDER"] = "Ai:Provider",
         ["AI_MODEL_ID"] = "Ai:ModelId",

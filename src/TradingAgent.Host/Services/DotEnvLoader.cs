@@ -61,8 +61,10 @@ public static class DotEnvLoader
         var entries = ParseLines(File.ReadAllLines(envPath));
         foreach (var (key, value) in entries)
         {
-            // Never override an environment variable that was already set explicitly.
-            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)))
+            // Never override an environment variable explicitly set for this process
+            // (e.g. launchSettings.json, run-local.ps1, CLI, or tests), while still letting
+            // repo-root .env replace stale ambient Windows User/Machine values.
+            if (HasExplicitProcessOverride(key))
             {
                 continue;
             }
@@ -77,6 +79,29 @@ public static class DotEnvLoader
         }
 
         return envPath;
+    }
+
+    public static bool HasExplicitProcessOverride(string key, string? userValue = null, string? machineValue = null)
+    {
+        var processValue = Environment.GetEnvironmentVariable(key);
+        if (string.IsNullOrEmpty(processValue))
+        {
+            return false;
+        }
+
+        if (userValue is null && machineValue is null && OperatingSystem.IsWindows())
+        {
+            userValue = Environment.GetEnvironmentVariable(key, EnvironmentVariableTarget.User);
+            machineValue = Environment.GetEnvironmentVariable(key, EnvironmentVariableTarget.Machine);
+        }
+
+        if ((userValue is not null && string.Equals(processValue, userValue, StringComparison.Ordinal))
+            || (machineValue is not null && string.Equals(processValue, machineValue, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     public static bool IsDockerOnlyEndpoint(string key, string value)

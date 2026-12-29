@@ -105,6 +105,8 @@ public sealed class TelegramOptions
     public string SecretToken { get; set; } = string.Empty;
     public long OwnerChatId { get; set; }
     public string WebhookPath { get; set; } = "/api/telegram/webhook";
+    /// <summary>Auto (poll when no webhook is set), Always (clear webhook and poll), or Disabled (webhook only).</summary>
+    public string PollingMode { get; set; } = "Auto";
 }
 
 public sealed class AiOptions

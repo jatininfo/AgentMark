@@ -22,7 +22,13 @@ public sealed record HealthReport(
     string ExecutionMode,
     IReadOnlyDictionary<string, DependencyCheckResult> Dependencies);
 
-public sealed class DependencyHealthService
+public interface IDependencyHealthService
+{
+    Task<HealthReport> CheckReadinessAsync(CancellationToken ct = default);
+    Task<HealthReport> CheckAllAsync(bool bypassCache = false, CancellationToken ct = default);
+}
+
+public sealed class DependencyHealthService : IDependencyHealthService
 {
     public const string Healthy = "healthy";
     public const string Degraded = "degraded";
@@ -167,7 +173,7 @@ public sealed class DependencyHealthService
         }
 
         sb.AppendLine();
-        sb.Append("Commands: /health | /status | /kill");
+        sb.Append("Commands: /health | /status | /positions | /funds | /kill | /help");
         return sb.ToString();
     }
 
@@ -361,12 +367,21 @@ public sealed class DependencyHealthService
             return new DependencyCheckResult(Skipped, false, null, "AI enrichment disabled (deterministic fallback active)");
         }
 
-        if (string.IsNullOrWhiteSpace(_aiOptions.ApiKey))
+        if (string.IsNullOrWhiteSpace(_aiOptions.ApiKey) || IsPlaceholderSecret(_aiOptions.ApiKey))
         {
             return new DependencyCheckResult(Skipped, false, null, "OPENAI_OR_GEMINI_API_KEY not configured (deterministic fallback active)");
         }
 
         return new DependencyCheckResult(Healthy, false, null, $"Configured ({_aiOptions.Provider} / {_aiOptions.ModelId})");
+    }
+
+    private static bool IsPlaceholderSecret(string value)
+    {
+        var trimmed = value.Trim();
+        return trimmed.Equals("your_llm_key", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Equals("your_api_key", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Equals("change_me", StringComparison.OrdinalIgnoreCase)
+               || trimmed.StartsWith("your_", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Truncate(string msg)

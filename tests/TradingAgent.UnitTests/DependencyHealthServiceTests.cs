@@ -153,6 +153,38 @@ public sealed class DependencyHealthServiceTests
     }
 
     [Fact]
+    public async Task CheckAllAsync_TreatsPlaceholderAiKeyAsSkipped()
+    {
+        var dbFactory = Substitute.For<IDbContextFactory<TradingDbContext>>();
+        dbFactory.CreateDbContextAsync(Arg.Any<CancellationToken>())
+            .Returns<Task<TradingDbContext>>(_ => throw new InvalidOperationException("DB offline"));
+
+        var redis = Substitute.For<IConnectionMultiplexer>();
+        redis.IsConnected.Returns(false);
+
+        var tgHealth = Substitute.For<ITelegramHealthCheck>();
+        tgHealth.CheckHealthAsync(Arg.Any<CancellationToken>())
+            .Returns((false, true, "not configured"));
+
+        var svc = new DependencyHealthService(
+            dbFactory,
+            redis,
+            Substitute.For<IDhanRestClient>(),
+            Substitute.For<IDhanScripMasterService>(),
+            Substitute.For<IMarketFeedStatus>(),
+            tgHealth,
+            Options.Create(new DhanOptions()),
+            Options.Create(new AiOptions { Enabled = true, ApiKey = "your_llm_key", Provider = "OpenAI", ModelId = "gpt-4o-mini" }),
+            Options.Create(new TradingOptions()),
+            SystemClock.Instance);
+
+        var report = await svc.CheckAllAsync(bypassCache: true);
+
+        Assert.Equal(DependencyHealthService.Skipped, report.Dependencies["ai"].Status);
+        Assert.Contains("deterministic fallback", report.Dependencies["ai"].Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void FormatTelegramReport_IncludesStartupTitleLatencyAndCommands()
     {
         var report = new HealthReport(

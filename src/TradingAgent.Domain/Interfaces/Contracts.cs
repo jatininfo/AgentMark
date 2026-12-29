@@ -126,6 +126,7 @@ public interface IOrderAuditRepository
 {
     Task AddAsync(OrderAuditRecord record, CancellationToken ct = default);
     Task<IReadOnlyList<OrderAuditRecord>> GetByProposalIdAsync(Guid proposalId, CancellationToken ct = default);
+    Task<IReadOnlyList<OrderAuditRecord>> GetRecentAsync(int limit = 15, CancellationToken ct = default);
 }
 
 public interface IStrategySignalLogRepository

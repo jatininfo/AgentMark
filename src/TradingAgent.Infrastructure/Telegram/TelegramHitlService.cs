@@ -2,6 +2,8 @@ using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
 using Telegram.Bot.Types.ReplyMarkups;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
@@ -10,15 +12,40 @@ using TradingAgent.Domain.Models;
 
 namespace TradingAgent.Infrastructure.Telegram;
 
-public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthCheck
+public interface ITelegramBotMessenger : ITelegramHitlService, ITelegramHealthCheck
+{
+    bool IsPollingConfigured { get; }
+    long OwnerChatId { get; }
+    Task RegisterCommandsAsync(CancellationToken ct = default);
+    Task SendHealthReportAsync(string reportText, CancellationToken ct = default);
+    Task UpdateHealthReportAsync(long messageId, string reportText, CancellationToken ct = default);
+    Task SendStatusMessageAsync(string text, bool isHalted, long? editMessageId = null, CancellationToken ct = default);
+    Task SendPositionsMessageAsync(string text, bool hasOpenPositions, long? editMessageId = null, CancellationToken ct = default);
+    Task SendSquareOffPromptAsync(string text, CancellationToken ct = default);
+    Task EditPlainMessageAsync(long messageId, string text, CancellationToken ct = default);
+    Task AnswerCallbackAsync(string callbackQueryId, string? text = null, bool showAlert = false, CancellationToken ct = default);
+    Task<string> GetWebhookUrlAsync(CancellationToken ct = default);
+    Task DeleteWebhookAsync(CancellationToken ct = default);
+    Task<Update[]> GetUpdatesAsync(int? offset, int timeoutSeconds, CancellationToken ct = default);
+}
+
+public sealed class TelegramHitlService : ITelegramBotMessenger
 {
     private readonly TelegramOptions _options;
+    private readonly RiskOptions _riskOptions;
     private readonly ITelegramBotClient? _botClient;
     private readonly ILogger<TelegramHitlService> _logger;
 
-    public TelegramHitlService(IOptions<TelegramOptions> options, ILogger<TelegramHitlService> logger)
+    public bool IsPollingConfigured => _botClient is not null;
+    public long OwnerChatId => _options.OwnerChatId;
+
+    public TelegramHitlService(
+        IOptions<TelegramOptions> options,
+        ILogger<TelegramHitlService> logger,
+        IOptions<RiskOptions>? riskOptions = null)
     {
         _options = options.Value;
+        _riskOptions = riskOptions?.Value ?? new RiskOptions();
         _logger = logger;
 
         if (!string.IsNullOrWhiteSpace(_options.BotToken))
@@ -49,7 +76,7 @@ public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthC
 
     public async Task<long?> SendTradeProposalAsync(TradeProposal proposal, decimal availableMargin, decimal dailyPnl, CancellationToken ct = default)
     {
-        var text = FormatProposalCard(proposal, availableMargin, dailyPnl);
+        var text = FormatProposalCard(proposal, availableMargin, dailyPnl, _riskOptions.CapitalInr);
 
         if (_botClient is null || _options.OwnerChatId == 0)
         {
@@ -102,11 +129,20 @@ public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthC
         {
             await _botClient.SetMyCommands(
             [
-                new global::Telegram.Bot.Types.BotCommand { Command = "health", Description = "Check system & all dependency health" },
-                new global::Telegram.Bot.Types.BotCommand { Command = "status", Description = "Show mode, feeds, positions, P&L & VIX" },
-                new global::Telegram.Bot.Types.BotCommand { Command = "kill", Description = "Emergency halt, cancel orders & square off" }
+                new BotCommand { Command = "start", Description = "Welcome & quick trading controls" },
+                new BotCommand { Command = "help", Description = "List all commands & usage" },
+                new BotCommand { Command = "status", Description = "Mode, feeds, positions, P&L & VIX" },
+                new BotCommand { Command = "health", Description = "Check system & all dependency health" },
+                new BotCommand { Command = "positions", Description = "Open positions & live unrealized P&L" },
+                new BotCommand { Command = "funds", Description = "DhanHQ margin & available balance" },
+                new BotCommand { Command = "proposals", Description = "Recent 5 trade proposals" },
+                new BotCommand { Command = "orders", Description = "Today's orders & audit log" },
+                new BotCommand { Command = "sync", Description = "Sync Scrip Master, VIX & candle warm-up" },
+                new BotCommand { Command = "squareoff", Description = "Square off open positions (with confirm)" },
+                new BotCommand { Command = "kill", Description = "Emergency halt, cancel orders & square off" },
+                new BotCommand { Command = "resume", Description = "Clear halt flag & resume trading" }
             ], cancellationToken: ct);
-            _logger.LogInformation("Registered Telegram bot commands: /health, /status, /kill");
+            _logger.LogInformation("Registered 12 Telegram bot menu commands");
         }
         catch (Exception ex)
         {
@@ -114,33 +150,36 @@ public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthC
         }
     }
 
-    public async Task SendHealthReportAsync(string reportText, CancellationToken ct = default)
-    {
-        if (_botClient is null || _options.OwnerChatId == 0)
-        {
-            _logger.LogInformation("Telegram health report (console fallback):\n{Report}", reportText);
-            return;
-        }
+    public Task SendHealthReportAsync(string reportText, CancellationToken ct = default) =>
+        SendWithKeyboardAsync(reportText, BuildHealthKeyboard(), "health report", ct);
 
-        try
-        {
-            await _botClient.SendMessage(
-                chatId: _options.OwnerChatId,
-                text: reportText,
-                replyMarkup: BuildHealthKeyboard(),
-                cancellationToken: ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to send Telegram health report");
-        }
+    public Task UpdateHealthReportAsync(long messageId, string reportText, CancellationToken ct = default) =>
+        EditOrSendWithKeyboardAsync(messageId, reportText, BuildHealthKeyboard(), "health report", ct);
+
+    public Task SendStatusMessageAsync(string text, bool isHalted, long? editMessageId = null, CancellationToken ct = default)
+    {
+        var keyboard = BuildStatusKeyboard(isHalted);
+        return editMessageId.HasValue
+            ? EditOrSendWithKeyboardAsync(editMessageId.Value, text, keyboard, "status", ct)
+            : SendWithKeyboardAsync(text, keyboard, "status", ct);
     }
 
-    public async Task UpdateHealthReportAsync(long messageId, string reportText, CancellationToken ct = default)
+    public Task SendPositionsMessageAsync(string text, bool hasOpenPositions, long? editMessageId = null, CancellationToken ct = default)
+    {
+        var keyboard = BuildPositionsKeyboard(hasOpenPositions);
+        return editMessageId.HasValue
+            ? EditOrSendWithKeyboardAsync(editMessageId.Value, text, keyboard, "positions", ct)
+            : SendWithKeyboardAsync(text, keyboard, "positions", ct);
+    }
+
+    public Task SendSquareOffPromptAsync(string text, CancellationToken ct = default) =>
+        SendWithKeyboardAsync(text, BuildSquareOffConfirmKeyboard(), "squareoff prompt", ct);
+
+    public async Task EditPlainMessageAsync(long messageId, string text, CancellationToken ct = default)
     {
         if (_botClient is null || _options.OwnerChatId == 0)
         {
-            _logger.LogInformation("Telegram health report #{MsgId} update:\n{Report}", messageId, reportText);
+            _logger.LogInformation("Telegram message #{MsgId} update:\n{Text}", messageId, text);
             return;
         }
 
@@ -149,14 +188,101 @@ public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthC
             await _botClient.EditMessageText(
                 chatId: _options.OwnerChatId,
                 messageId: (int)messageId,
-                text: reportText,
-                replyMarkup: BuildHealthKeyboard(),
+                text: text,
                 cancellationToken: ct);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not edit Telegram health message #{MessageId}; sending new message", messageId);
-            await SendHealthReportAsync(reportText, ct);
+            _logger.LogDebug(ex, "Could not edit Telegram message #{MessageId}; sending alert instead", messageId);
+            await SendAlertAsync(text, ct);
+        }
+    }
+
+    public async Task AnswerCallbackAsync(string callbackQueryId, string? text = null, bool showAlert = false, CancellationToken ct = default)
+    {
+        if (_botClient is null || string.IsNullOrWhiteSpace(callbackQueryId)) return;
+
+        try
+        {
+            await _botClient.AnswerCallbackQuery(
+                callbackQueryId: callbackQueryId,
+                text: text,
+                showAlert: showAlert,
+                cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed to answer Telegram callback query {CallbackId}", callbackQueryId);
+        }
+    }
+
+    public async Task<string> GetWebhookUrlAsync(CancellationToken ct = default)
+    {
+        if (_botClient is null) return string.Empty;
+        var info = await _botClient.GetWebhookInfo(ct);
+        return info.Url ?? string.Empty;
+    }
+
+    public async Task DeleteWebhookAsync(CancellationToken ct = default)
+    {
+        if (_botClient is null) return;
+        await _botClient.DeleteWebhook(dropPendingUpdates: false, cancellationToken: ct);
+    }
+
+    public async Task<Update[]> GetUpdatesAsync(int? offset, int timeoutSeconds, CancellationToken ct = default)
+    {
+        if (_botClient is null) return [];
+        return await _botClient.GetUpdates(
+            offset: offset,
+            limit: 100,
+            timeout: timeoutSeconds,
+            allowedUpdates: [UpdateType.Message, UpdateType.CallbackQuery],
+            cancellationToken: ct);
+    }
+
+    private async Task SendWithKeyboardAsync(string text, InlineKeyboardMarkup keyboard, string kind, CancellationToken ct)
+    {
+        if (_botClient is null || _options.OwnerChatId == 0)
+        {
+            _logger.LogInformation("Telegram {Kind} (console fallback):\n{Text}", kind, text);
+            return;
+        }
+
+        try
+        {
+            await _botClient.SendMessage(
+                chatId: _options.OwnerChatId,
+                text: text,
+                replyMarkup: keyboard,
+                cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send Telegram {Kind}", kind);
+        }
+    }
+
+    private async Task EditOrSendWithKeyboardAsync(long messageId, string text, InlineKeyboardMarkup keyboard, string kind, CancellationToken ct)
+    {
+        if (_botClient is null || _options.OwnerChatId == 0)
+        {
+            _logger.LogInformation("Telegram {Kind} #{MsgId} update:\n{Text}", kind, messageId, text);
+            return;
+        }
+
+        try
+        {
+            await _botClient.EditMessageText(
+                chatId: _options.OwnerChatId,
+                messageId: (int)messageId,
+                text: text,
+                replyMarkup: keyboard,
+                cancellationToken: ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not edit Telegram {Kind} message #{MessageId}; sending new message", kind, messageId);
+            await SendWithKeyboardAsync(text, keyboard, kind, ct);
         }
     }
 
@@ -165,6 +291,48 @@ public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthC
         [
             InlineKeyboardButton.WithCallbackData("Refresh Health", "HEALTH:REFRESH"),
             InlineKeyboardButton.WithCallbackData("Status", "SYSTEM:STATUS")
+        ]
+    ]);
+
+    private static InlineKeyboardMarkup BuildStatusKeyboard(bool isHalted)
+    {
+        var row1 = new[]
+        {
+            InlineKeyboardButton.WithCallbackData("Refresh", "SYSTEM:STATUS"),
+            InlineKeyboardButton.WithCallbackData("Positions", "SYSTEM:POSITIONS"),
+            InlineKeyboardButton.WithCallbackData("Funds", "SYSTEM:FUNDS")
+        };
+        var row2 = isHalted
+            ? new[]
+            {
+                InlineKeyboardButton.WithCallbackData("Health", "HEALTH:SHOW"),
+                InlineKeyboardButton.WithCallbackData("Proposals", "SYSTEM:PROPOSALS"),
+                InlineKeyboardButton.WithCallbackData("Resume", "SYSTEM:RESUME")
+            }
+            : new[]
+            {
+                InlineKeyboardButton.WithCallbackData("Health", "HEALTH:SHOW"),
+                InlineKeyboardButton.WithCallbackData("Proposals", "SYSTEM:PROPOSALS")
+            };
+        return new InlineKeyboardMarkup([row1, row2]);
+    }
+
+    private static InlineKeyboardMarkup BuildPositionsKeyboard(bool hasOpenPositions) =>
+        hasOpenPositions
+            ? new InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton.WithCallbackData("Refresh", "SYSTEM:POSITIONS"),
+                    InlineKeyboardButton.WithCallbackData("Square Off All", "SQUAREOFF:PROMPT")
+                ]
+            ])
+            : new InlineKeyboardMarkup([[InlineKeyboardButton.WithCallbackData("Refresh", "SYSTEM:POSITIONS")]]);
+
+    private static InlineKeyboardMarkup BuildSquareOffConfirmKeyboard() => new(
+    [
+        [
+            InlineKeyboardButton.WithCallbackData("Confirm Square Off", "SQUAREOFF:CONFIRM"),
+            InlineKeyboardButton.WithCallbackData("Cancel", "SQUAREOFF:CANCEL")
         ]
     ]);
 
@@ -190,18 +358,18 @@ public sealed class TelegramHitlService : ITelegramHitlService, ITelegramHealthC
         }
     }
 
-    public static string FormatProposalCard(TradeProposal proposal, decimal availableMargin, decimal dailyPnl)
+    public static string FormatProposalCard(TradeProposal proposal, decimal availableMargin, decimal dailyPnl, decimal capitalInr = 0m)
     {
         var sideLabel = proposal.Direction == TradeDirection.LongCE ? "BUY CE" : "BUY PE";
         var slPct = proposal.Contract.HardSlPct * 100m;
         var t1Pct = proposal.Contract.HardSlPct * proposal.Contract.TargetOneRrRatio * 100m;
-        var riskPct = 1.5m;
+        var riskPct = capitalInr > 0m ? Math.Round(proposal.MaxRiskInr / capitalInr * 100m, 2) : 1.5m;
         var ttlMins = Math.Max(1, (int)Math.Round((proposal.ExpiresAtUtc - proposal.CreatedAtUtc).TotalMinutes));
 
         var sb = new StringBuilder();
         sb.AppendLine($"[{sideLabel}] {proposal.Contract.TradingSymbol} | V-Squeeze + OI Unwinding");
         sb.AppendLine($"Entry: ₹{proposal.EntryPrice:0.00} | Hard SL: ₹{proposal.HardSlPrice:0.00} (-{slPct:0.##}%) | T1: ₹{proposal.Target1Price:0.00} (+{t1Pct:0.##}%)");
-        sb.AppendLine($"Qty: {proposal.Quantity} ({proposal.Lots} Lots) | Max Risk: ₹{proposal.MaxRiskInr:N0} (~{riskPct:0.#}% Capital)");
+        sb.AppendLine($"Qty: {proposal.Quantity} ({proposal.Lots} Lots) | Max Risk: ₹{proposal.MaxRiskInr:N0} (~{riskPct:0.##}% Capital)");
         sb.AppendLine($"Time Stop: {proposal.Contract.TimeStopMinutes} mins (+{proposal.Contract.TimeStopTargetPct * 100m:0.##}% req.) | Expires in: {ttlMins} mins");
         sb.AppendLine();
         sb.AppendLine("Strike Rationale:");

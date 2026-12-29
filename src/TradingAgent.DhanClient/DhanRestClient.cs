@@ -664,9 +664,18 @@ public sealed class DhanRestClient : IDhanRestClient
             return false;
         }
 
-        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var epoch))
+        if (value.ValueKind == JsonValueKind.Number)
         {
-            return TryConvertEpoch(epoch, out openTimeUtc);
+            if (value.TryGetInt64(out var epoch))
+            {
+                return TryConvertEpoch(epoch, out openTimeUtc);
+            }
+
+            // DhanHQ v2 returns chart timestamps in scientific notation (e.g. 1.7978247E9).
+            if (value.TryGetDouble(out var epochDouble) && double.IsFinite(epochDouble))
+            {
+                return TryConvertEpoch((long)Math.Round(epochDouble), out openTimeUtc);
+            }
         }
 
         return false;
