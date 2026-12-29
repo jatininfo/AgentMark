@@ -6,6 +6,7 @@ using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
+using TradingAgent.Domain.Universal;
 
 namespace TradingAgent.Execution;
 
@@ -28,10 +29,14 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
     private readonly ILogger<AdaptivePositionMonitor> _logger;
     private readonly IMarketFeedSubscriptionManager? _subscriptionManager;
     private readonly IDhanScripMasterService? _scripMaster;
+    private readonly IMarketRealtimePublisher? _realtime;
 
     private readonly ConcurrentDictionary<Guid, PositionState> _positions = new();
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _positionLocks = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _lastMfeDbSyncUtc = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _lastSignalRPushUtc = new();
+    private readonly ConcurrentDictionary<string, DateTime> _lastTickUtc = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, decimal> _lastLtp = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyCollection<PositionState> OpenPositions => _positions.Values.Where(p => !p.IsClosed).ToList();
 
@@ -47,7 +52,8 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         IClock clock,
         ILogger<AdaptivePositionMonitor> logger,
         IMarketFeedSubscriptionManager? subscriptionManager = null,
-        IDhanScripMasterService? scripMaster = null)
+        IDhanScripMasterService? scripMaster = null,
+        IMarketRealtimePublisher? realtime = null)
     {
         _executionAdapter = executionAdapter;
         _positionRepository = positionRepository;
@@ -61,6 +67,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         _logger = logger;
         _subscriptionManager = subscriptionManager;
         _scripMaster = scripMaster;
+        _realtime = realtime;
     }
 
     public async Task RehydrateAsync(CancellationToken ct = default)
@@ -123,18 +130,22 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         }
 
         _positions[updated.PositionId] = updated;
+        _lastLtp[updated.OptionSecurityId] = updated.EntryPrice;
         await _positionRepository.UpsertAsync(updated, ct);
+        await PublishPositionChangedAsync("opened", updated, updated.EntryPrice, ct);
     }
 
     public DateTime? GetLastTickUtc(string securityId) =>
         _lastTickUtc.TryGetValue(securityId, out var ts) ? ts : null;
 
-    private readonly ConcurrentDictionary<string, DateTime> _lastTickUtc = new(StringComparer.OrdinalIgnoreCase);
+    public decimal? GetLastLtp(string securityId) =>
+        _lastLtp.TryGetValue(securityId, out var ltp) ? ltp : null;
 
     public async Task OnOptionTickAsync(Tick tick, CancellationToken ct = default)
     {
         if (tick.Ltp > 0m)
         {
+            _lastLtp[tick.SecurityId] = tick.Ltp;
             _lastTickUtc[tick.SecurityId] = tick.LastTradedTimeUtc == default ? _clock.UtcNow : tick.LastTradedTimeUtc;
         }
 
@@ -168,6 +179,15 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
                             await _positionRepository.UpsertAsync(current, ct);
                         }
                     }
+                }
+
+                // Throttled SignalR push (<= 1/sec per position) so live MTM & LTP update in real time.
+                var pushNow = _clock.UtcNow;
+                if (_realtime is not null
+                    && (!_lastSignalRPushUtc.TryGetValue(current.PositionId, out var lastPush) || (pushNow - lastPush).TotalSeconds >= 1))
+                {
+                    _lastSignalRPushUtc[current.PositionId] = pushNow;
+                    await PublishPositionChangedAsync("tick", current, tick.Ltp, ct);
                 }
 
                 // 1. Check Hard Premium SL (backup for broker-resident SL and primary trigger in Paper mode).
@@ -359,6 +379,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         _positions[updated.PositionId] = updated;
         await _positionRepository.UpsertAsync(updated, ct);
         await _redis.AddDailyPnlAsync(IstTime.TodayIst(_clock.UtcNow), partialPnl, ct);
+        await PublishPositionChangedAsync("scaled", updated, fillPrice, ct);
 
         await _telegram.SendAlertAsync(
             $"🎯 T1 HIT (50% Booked): {current.TradingSymbol}\nSold {exitQty} @ ₹{fillPrice:0.00} (P&L: ₹{partialPnl:+0.00;-0.00})\nRemaining {remainingQty} SL moved to Breakeven ₹{current.EntryPrice:0.00} + 9 EMA trail.",
@@ -413,9 +434,11 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
 
         _positions[closed.PositionId] = closed;
         _lastMfeDbSyncUtc.TryRemove(closed.PositionId, out _);
+        _lastSignalRPushUtc.TryRemove(closed.PositionId, out _);
         await _positionRepository.UpsertAsync(closed, ct);
 
         var newDailyPnl = await _redis.AddDailyPnlAsync(todayIst, legPnl, ct);
+        await PublishPositionChangedAsync("closed", closed, exitPrice, ct);
 
         // Track consecutive losses & 30m symbol cooldown on stopped-out trades.
         if (totalPnl < 0m)
@@ -446,6 +469,30 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         await _telegram.SendAlertAsync(
             $"📌 CLOSED [{reason}]: {current.TradingSymbol}\nExit: ₹{exitPrice:0.00} | Trade P&L: ₹{totalPnl:+0.00;-0.00} | Daily P&L: ₹{newDailyPnl:+0.00;-0.00}",
             ct);
+    }
+
+    private async Task PublishPositionChangedAsync(string action, PositionState pos, decimal ltp, CancellationToken ct)
+    {
+        if (_realtime is null) return;
+        try
+        {
+            await _realtime.PublishAsync("Positions", "PositionChanged", new
+            {
+                action,
+                pos.PositionId,
+                pos.TradingSymbol,
+                pos.OptionSecurityId,
+                ltp,
+                unrealizedPnlInr = pos.IsClosed ? 0m : Math.Round((ltp - pos.EntryPrice) * pos.RemainingQuantity, 2),
+                pos.RealizedPnlInr,
+                pos.IsClosed,
+                atUtc = _clock.UtcNow
+            }, ct);
+        }
+        catch
+        {
+            // Never fail trade lifecycle on SignalR broadcast error.
+        }
     }
 
     private DhanExchangeSegment ResolveSegment(string securityId)

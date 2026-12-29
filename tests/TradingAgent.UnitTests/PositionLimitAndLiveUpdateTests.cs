@@ -118,8 +118,13 @@ public sealed class PositionLimitAndLiveUpdateTests
         var scripMaster = Substitute.For<IDhanScripMasterService>();
         scripMaster.GetBySecurityId("1594").Returns(new ScripInstrument("1594", "NSE", "E", "EQUITY", "INFY", "INFY", "INFY", null, null, null, 1, 0.05m));
 
+        var realtime = Substitute.For<IMarketRealtimePublisher>();
+        var execAdapter = Substitute.For<IExecutionAdapter>();
+        execAdapter.PlaceOrderAsync(Arg.Any<OrderRequest>(), Arg.Any<CancellationToken>())
+            .Returns(ci => new OrderResult(true, "PAPER-1", ci.Arg<OrderRequest>().CorrelationId, BrokerOrderStatus.Traded, ci.Arg<OrderRequest>().Price, ci.Arg<OrderRequest>().Quantity, null));
+
         var monitor = new AdaptivePositionMonitor(
-            Substitute.For<IExecutionAdapter>(),
+            execAdapter,
             posRepo,
             Substitute.For<IOrderAuditRepository>(),
             Substitute.For<IRedisStateService>(),
@@ -130,7 +135,8 @@ public sealed class PositionLimitAndLiveUpdateTests
             FixedClock(),
             NullLogger<AdaptivePositionMonitor>.Instance,
             subManager,
-            scripMaster);
+            scripMaster,
+            realtime);
 
         await monitor.RehydrateAsync();
 
@@ -140,12 +146,20 @@ public sealed class PositionLimitAndLiveUpdateTests
             Arg.Any<int>(), Arg.Any<CancellationToken>());
 
         Assert.Null(monitor.GetLastTickUtc("1594"));
+        Assert.Null(monitor.GetLastLtp("1594"));
 
         await monitor.OnOptionTickAsync(new Tick("1594", 1530m, 100, FixedUtc, 1529.5m, 1530.5m, 0, DhanExchangeSegment.NseEq));
 
         Assert.Equal(FixedUtc, monitor.GetLastTickUtc("1594"));
+        Assert.Equal(1530m, monitor.GetLastLtp("1594"));
         var updated = monitor.OpenPositions.Single();
         Assert.Equal(2.0m, updated.MaxFavorableExcursionPct);
         await posRepo.Received(1).UpsertAsync(Arg.Is<PositionState>(p => p.MaxFavorableExcursionPct == 2.0m), Arg.Any<CancellationToken>());
+        await realtime.Received(1).PublishAsync("Positions", "PositionChanged", Arg.Any<object>(), Arg.Any<CancellationToken>());
+
+        // Closing via SL tick also emits PositionChanged("closed")
+        await monitor.OnOptionTickAsync(new Tick("1594", 1465m, 100, FixedUtc.AddSeconds(2), 1464m, 1466m, 0, DhanExchangeSegment.NseEq));
+        Assert.Empty(monitor.OpenPositions);
+        await realtime.Received(2).PublishAsync("Positions", "PositionChanged", Arg.Any<object>(), Arg.Any<CancellationToken>());
     }
 }

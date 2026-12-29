@@ -393,6 +393,19 @@ export function App() {
     conn.on('ProviderHealthChanged', () => {
       queryClient.invalidateQueries({ queryKey: ['ume-providers'] });
     });
+    conn.on('PositionChanged', (payload: { action?: string }) => {
+      queryClient.invalidateQueries({ queryKey: ['positions'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
+      if (payload?.action !== 'tick') {
+        queryClient.invalidateQueries({ queryKey: ['performance'] });
+        queryClient.invalidateQueries({ queryKey: ['orders'] });
+        queryClient.invalidateQueries({ queryKey: ['proposals'] });
+      }
+    });
+    conn.on('ProposalChanged', () => {
+      queryClient.invalidateQueries({ queryKey: ['proposals'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
+    });
 
     conn.start()
       .then(() => {

@@ -141,7 +141,8 @@ public static class DashboardEndpoints
 
             foreach (var p in monitor.OpenPositions)
             {
-                var ltp = await redis.GetLtpAsync(p.OptionSecurityId, ct);
+                var memLtp = monitor.GetLastLtp(p.OptionSecurityId);
+                var ltp = memLtp ?? await redis.GetLtpAsync(p.OptionSecurityId, ct);
                 var lastTickUtc = monitor.GetLastTickUtc(p.OptionSecurityId);
                 var ltpAgeSec = lastTickUtc.HasValue ? Math.Round(Math.Max(0, (nowUtc - lastTickUtc.Value).TotalSeconds), 0) : (double?)null;
                 var currentPx = ltp ?? p.EntryPrice;

@@ -40,16 +40,24 @@ public sealed class DhanOrderUpdateWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (string.IsNullOrWhiteSpace(_options.AccessToken) || string.IsNullOrWhiteSpace(_options.ClientId))
-        {
-            _logger.LogWarning("Dhan credentials missing; DhanOrderUpdateWorker running in idle mode.");
-            await Task.Delay(Timeout.Infinite, stoppingToken);
-            return;
-        }
-
         var attempt = 0;
+        string? failedCredentialSig = null;
         while (!stoppingToken.IsCancellationRequested)
         {
+            if (string.IsNullOrWhiteSpace(_options.AccessToken) || string.IsNullOrWhiteSpace(_options.ClientId))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                continue;
+            }
+
+            var currentCredSig = $"{_options.ClientId}|{_options.AccessToken}";
+            if (failedCredentialSig is not null && string.Equals(failedCredentialSig, currentCredSig, StringComparison.Ordinal))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                continue;
+            }
+            failedCredentialSig = null;
+
             try
             {
                 var disconnectCode = await RunLoopAsync(stoppingToken);
@@ -58,10 +66,11 @@ public sealed class DhanOrderUpdateWorker : BackgroundService
                     var (action, reason) = DhanMarketFeedWorker.ClassifyDisconnectCode(disconnectCode.Value);
                     if (action == DisconnectAction.StopReconnecting)
                     {
+                        failedCredentialSig = currentCredSig;
                         _logger.LogCritical(
-                            "Dhan order update fatal disconnect code={Code} ({Reason}). Stopping reconnect loop; update credentials/subscription and restart.",
+                            "Dhan order update fatal disconnect code={Code} ({Reason}). Paused reconnect until credentials are updated.",
                             disconnectCode.Value, reason);
-                        return;
+                        continue;
                     }
 
                     attempt++;

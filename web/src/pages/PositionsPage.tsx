@@ -286,10 +286,13 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
                 <thead>
                   <tr>
                     <th>Symbol</th>
+                    <th>Strategy</th>
+                    <th>Mode</th>
                     <th>Dir</th>
                     <th className="num">Qty</th>
                     <th className="num">Entry → Exit</th>
-                    <th className="num">Realized P&L</th>
+                    <th className="num">Realized P&amp;L</th>
+                    <th className="num">MFE / MAE</th>
                     <th>Exit Reason</th>
                     <th className="num">Duration</th>
                     <th>Opened (IST)</th>
@@ -300,11 +303,16 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
                   {closed.map((p) => (
                     <tr key={p.positionId}>
                       <td className="mono" style={{ color: 'var(--text-primary)' }}>{p.tradingSymbol}</td>
+                      <td><span className="badge">{p.strategyName ?? 'VSqueeze'}</span></td>
+                      <td><span className={`badge ${p.executionMode === 'LIVE' ? 'red' : 'blue'}`}>{p.executionMode ?? 'PAPER'}</span></td>
                       <td><span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>{p.direction === 'LongCE' ? 'CE' : 'PE'}</span></td>
                       <td className="num mono">{p.initialQuantity}</td>
                       <td className="num mono">₹{p.entryPrice.toFixed(2)} → {p.exitPrice !== null ? `₹${p.exitPrice.toFixed(2)}` : '—'}</td>
                       <td className={`num mono ${p.realizedPnlInr >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 600 }}>
                         {formatInr(p.realizedPnlInr, true)}
+                      </td>
+                      <td className="num mono" style={{ fontSize: 11 }}>
+                        <span className="pos">+{(p.maxFavorableExcursionPct ?? 0).toFixed(1)}%</span> / <span className="neg">{(p.maxAdverseExcursionPct ?? 0).toFixed(1)}%</span>
                       </td>
                       <td><span className="badge">{p.exitReason}</span></td>
                       <td className="num mono">{p.durationMinutes !== null ? `${p.durationMinutes.toFixed(1)}m` : '—'}</td>

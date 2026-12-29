@@ -5,6 +5,7 @@ using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
+using TradingAgent.Domain.Universal;
 
 namespace TradingAgent.Execution;
 
@@ -27,6 +28,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
     private readonly TradingOptions _tradingOptions;
     private readonly TelegramOptions _telegramOptions;
     private readonly IExecutionSettingsService? _executionSettings;
+    private readonly IMarketRealtimePublisher? _realtime;
     private readonly IClock _clock;
     private readonly ILogger<ProposalOrchestrator> _logger;
     private readonly SemaphoreSlim _slotLock = new(1, 1);
@@ -50,7 +52,8 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         IOptions<TelegramOptions> telegramOptions,
         IClock clock,
         ILogger<ProposalOrchestrator> logger,
-        IExecutionSettingsService? executionSettings = null)
+        IExecutionSettingsService? executionSettings = null,
+        IMarketRealtimePublisher? realtime = null)
     {
         _dhanRestClient = dhanRestClient;
         _scripMaster = scripMaster;
@@ -69,6 +72,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         _tradingOptions = tradingOptions.Value;
         _telegramOptions = telegramOptions.Value;
         _executionSettings = executionSettings;
+        _realtime = realtime;
         _clock = clock;
         _logger = logger;
     }
@@ -201,6 +205,10 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var dailyPnl = await _redis.GetDailyPnlAsync(todayIst, ct);
         var msgId = await _telegram.SendTradeProposalAsync(proposal, availableMargin, dailyPnl, ct);
         await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Notified, telegramMessageId: msgId, ct: ct);
+        if (_realtime is not null)
+        {
+            try { await _realtime.PublishAsync("Proposals", "ProposalChanged", new { proposal.ProposalId, status = "Notified" }, ct); } catch { }
+        }
 
         // Setting-driven auto-execution:
         // - PAPER mode: executes via PaperExecutionAdapter ONLY (NEVER sends broker orders) when AutoExecuteInPaperMode = true.

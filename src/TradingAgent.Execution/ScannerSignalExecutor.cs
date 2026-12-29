@@ -35,6 +35,7 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
     private readonly IClock _clock;
     private readonly ILogger<ScannerSignalExecutor> _logger;
     private readonly IMarketFeedSubscriptionManager? _subscriptionManager;
+    private readonly IMarketRealtimePublisher? _realtime;
     private readonly SemaphoreSlim _slotLock = new(1, 1);
 
     public ScannerSignalExecutor(
@@ -50,7 +51,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         IOptions<RiskOptions> riskOptions,
         IClock clock,
         ILogger<ScannerSignalExecutor> logger,
-        IMarketFeedSubscriptionManager? subscriptionManager = null)
+        IMarketFeedSubscriptionManager? subscriptionManager = null,
+        IMarketRealtimePublisher? realtime = null)
     {
         _settings = settings;
         _executionAdapter = executionAdapter;
@@ -65,6 +67,7 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         _clock = clock;
         _logger = logger;
         _subscriptionManager = subscriptionManager;
+        _realtime = realtime;
     }
 
     public async Task<int> ExecuteConfirmedCandidatesAsync(ScannerRunRecord run, CancellationToken ct = default)
@@ -188,6 +191,10 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                         var msgId = await _telegram.SendTradeProposalAsync(hitlProposal, 0m, dailyPnl, ct);
                         await _proposalRepo.UpdateStatusAsync(hitlProposal.ProposalId, ProposalStatus.Notified,
                             $"Awaiting approval [{modeLabel}] — Scanner {run.ScannerId}", telegramMessageId: msgId, ct: ct);
+                        if (_realtime is not null)
+                        {
+                            try { await _realtime.PublishAsync("Proposals", "ProposalChanged", new { hitlProposal.ProposalId, status = "Notified" }, ct); } catch { }
+                        }
 
                         activePendingSymbols.Add(c.Symbol);
                         processed++;

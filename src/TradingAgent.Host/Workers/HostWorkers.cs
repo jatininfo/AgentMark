@@ -106,6 +106,7 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
     private readonly IRedisStateService? _redis;
     private readonly TradingAgent.Domain.Universal.INseMcpClient? _nseMcp;
 
+    private bool _rehydrated;
     private bool _initialWarmupCompleted;
     private int _warmupRetryAttempt;
     private DateTime _nextWarmupRetryUtc = DateTime.MinValue;
@@ -149,18 +150,20 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Rehydrate open positions on startup for crash safety.
-        try
-        {
-            await _positionMonitor.RehydrateAsync(stoppingToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Position rehydration failed on startup (DB may still be initializing)");
-        }
-
         while (!stoppingToken.IsCancellationRequested)
         {
+            if (!_rehydrated)
+            {
+                try
+                {
+                    await _positionMonitor.RehydrateAsync(stoppingToken);
+                    _rehydrated = true;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Position rehydration failed (DB may still be initializing); will retry");
+                }
+            }
             try
             {
                 var nowUtc = _clock.UtcNow;
@@ -390,7 +393,9 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
                 {
                     // 2. Fallback for equity scanner positions (NSE MCP delayed live / bhavcopy EOD quote).
                     var scrip = _scripMaster.GetBySecurityId(pos.OptionSecurityId);
-                    var isEquity = scrip is null || scrip.Segment.Equals("E", StringComparison.OrdinalIgnoreCase);
+                    var looksLikeOption = pos.TradingSymbol.EndsWith("CE", StringComparison.OrdinalIgnoreCase)
+                                          || pos.TradingSymbol.EndsWith("PE", StringComparison.OrdinalIgnoreCase);
+                    var isEquity = (scrip is null && !looksLikeOption) || scrip?.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) == true;
                     if (isEquity)
                     {
                         var quote = await _nseMcp.GetEquityQuoteAsync(pos.Underlying, ct);

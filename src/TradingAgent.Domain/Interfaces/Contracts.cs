@@ -188,6 +188,7 @@ public interface IPositionMonitor
 {
     IReadOnlyCollection<PositionState> OpenPositions { get; }
     DateTime? GetLastTickUtc(string securityId) => null;
+    decimal? GetLastLtp(string securityId) => null;
     Task RegisterPositionAsync(PositionState position, CancellationToken ct = default);
     Task OnOptionTickAsync(Tick tick, CancellationToken ct = default);
     Task OnFuturesCandleCloseAsync(Candle closedCandle, decimal ema9, CancellationToken ct = default);

@@ -50,16 +50,25 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (string.IsNullOrWhiteSpace(_options.AccessToken) || string.IsNullOrWhiteSpace(_options.ClientId))
-        {
-            _logger.LogWarning("Dhan credentials missing; DhanMarketFeedWorker running in idle mode until configured.");
-            await Task.Delay(Timeout.Infinite, stoppingToken);
-            return;
-        }
-
         var attempt = 0;
+        string? failedCredentialSig = null;
         while (!stoppingToken.IsCancellationRequested)
         {
+            if (string.IsNullOrWhiteSpace(_options.AccessToken) || string.IsNullOrWhiteSpace(_options.ClientId))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                continue;
+            }
+
+            var currentCredSig = $"{_options.ClientId}|{_options.AccessToken}";
+            if (failedCredentialSig is not null && string.Equals(failedCredentialSig, currentCredSig, StringComparison.Ordinal))
+            {
+                // Fatal auth/subscription error on these exact credentials — wait until user updates them in UI.
+                await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                continue;
+            }
+            failedCredentialSig = null;
+
             var sessionStartUtc = DateTime.UtcNow;
             short? disconnectCode = null;
             try
@@ -71,10 +80,11 @@ public sealed class DhanMarketFeedWorker : BackgroundService, IMarketFeedSubscri
                     var (action, reason) = ClassifyDisconnectCode(disconnectCode.Value);
                     if (action == DisconnectAction.StopReconnecting)
                     {
+                        failedCredentialSig = currentCredSig;
                         _logger.LogCritical(
-                            "Dhan market feed fatal disconnect code={Code} ({Reason}). Stopping reconnect loop to avoid IP block; update credentials/subscription and restart.",
+                            "Dhan market feed fatal disconnect code={Code} ({Reason}). Paused reconnect until credentials are updated.",
                             disconnectCode.Value, reason);
-                        return;
+                        continue;
                     }
 
                     if (action == DisconnectAction.LongBackoff)
