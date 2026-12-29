@@ -218,7 +218,9 @@ public sealed record NewsIntelligenceItem(
     IReadOnlyList<string> AffectedEntities,
     IReadOnlyList<string> AffectedSectors,
     IReadOnlyList<string> AffectedCommodities,
-    string ContentHash);
+    string ContentHash,
+    string Impact = "NEUTRAL",
+    string ImpactColor = "AMBER");
 
 public sealed record SetupScore(
     decimal TechnicalScore,

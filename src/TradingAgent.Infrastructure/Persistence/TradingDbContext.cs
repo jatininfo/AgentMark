@@ -6,6 +6,7 @@ namespace TradingAgent.Infrastructure.Persistence;
 public sealed class TradeProposalEntity
 {
     public Guid ProposalId { get; set; }
+    public Guid? PortfolioId { get; set; }
     public Guid SignalId { get; set; }
     public string Underlying { get; set; } = string.Empty;
     public TradeDirection Direction { get; set; }
@@ -31,6 +32,7 @@ public sealed class OrderAuditLogEntity
 {
     public Guid AuditId { get; set; }
     public Guid ProposalId { get; set; }
+    public Guid? PortfolioId { get; set; }
     public string CorrelationId { get; set; } = string.Empty;
     public string? BrokerOrderId { get; set; }
     public string SecurityId { get; set; } = string.Empty;
@@ -79,6 +81,7 @@ public sealed class PositionEntity
 {
     public Guid PositionId { get; set; }
     public Guid ProposalId { get; set; }
+    public Guid? PortfolioId { get; set; }
     public string Underlying { get; set; } = string.Empty;
     public string FuturesSecurityId { get; set; } = string.Empty;
     public string OptionSecurityId { get; set; } = string.Empty;
@@ -109,6 +112,32 @@ public sealed class PositionEntity
     public decimal MaxFavorableExcursionPct { get; set; }
     public decimal MaxAdverseExcursionPct { get; set; }
     public decimal MaxRiskInr { get; set; }
+    public int BrokerExitFilledQuantity { get; set; }
+}
+
+public sealed class PortfolioEntity
+{
+    public Guid PortfolioId { get; set; }
+    public string OwnerKey { get; set; } = "default";
+    public string Name { get; set; } = string.Empty;
+    public PortfolioType Type { get; set; }
+    public PortfolioStatus Status { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime? ArchivedAtUtc { get; set; }
+    public decimal MaxRiskInr { get; set; }
+}
+
+public sealed class PortfolioLedgerEntryEntity
+{
+    public Guid EntryId { get; set; }
+    public Guid PortfolioId { get; set; }
+    public PortfolioLedgerEntryType EntryType { get; set; }
+    public decimal AmountInr { get; set; }
+    public decimal BalanceAfterInr { get; set; }
+    public string Reference { get; set; } = string.Empty;
+    public string? Notes { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+    public string CreatedBy { get; set; } = "system";
 }
 
 public sealed class TradingDbContext : DbContext
@@ -117,6 +146,8 @@ public sealed class TradingDbContext : DbContext
     public DbSet<OrderAuditLogEntity> OrderAuditLogs => Set<OrderAuditLogEntity>();
     public DbSet<StrategySignalLogEntity> StrategySignalLogs => Set<StrategySignalLogEntity>();
     public DbSet<PositionEntity> Positions => Set<PositionEntity>();
+    public DbSet<PortfolioEntity> Portfolios => Set<PortfolioEntity>();
+    public DbSet<PortfolioLedgerEntryEntity> PortfolioLedgerEntries => Set<PortfolioLedgerEntryEntity>();
 
     public TradingDbContext(DbContextOptions<TradingDbContext> options) : base(options) { }
 
@@ -130,8 +161,10 @@ public sealed class TradingDbContext : DbContext
             e.Property(x => x.AiRationaleJson).HasColumnType("jsonb");
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             e.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.MaxRiskInr).HasPrecision(18, 2);
             e.HasIndex(x => new { x.Status, x.ExpiresAtUtc });
             e.HasIndex(x => x.CreatedAtUtc);
+            e.HasIndex(x => x.PortfolioId);
         });
 
         modelBuilder.Entity<OrderAuditLogEntity>(e =>
@@ -141,8 +174,12 @@ public sealed class TradingDbContext : DbContext
             e.Property(x => x.Side).HasConversion<string>().HasMaxLength(8);
             e.Property(x => x.OrderType).HasConversion<string>().HasMaxLength(24);
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(24);
+            e.Property(x => x.RequestedPrice).HasPrecision(18, 4);
+            e.Property(x => x.TriggerPrice).HasPrecision(18, 4);
+            e.Property(x => x.FillPrice).HasPrecision(18, 4);
             e.HasIndex(x => x.ProposalId);
             e.HasIndex(x => x.CorrelationId);
+            e.HasIndex(x => x.PortfolioId);
         });
 
         modelBuilder.Entity<StrategySignalLogEntity>(e =>
@@ -166,9 +203,40 @@ public sealed class TradingDbContext : DbContext
             e.Property(x => x.ExitReason).HasConversion<string>().HasMaxLength(32);
             e.Property(x => x.StrategyName).HasMaxLength(64);
             e.Property(x => x.ExecutionMode).HasMaxLength(16);
+            e.Property(x => x.EntryPrice).HasPrecision(18, 4);
+            e.Property(x => x.RealizedPnlInr).HasPrecision(18, 2);
+            e.Property(x => x.ExitPrice).HasPrecision(18, 4);
+            e.Property(x => x.MaxRiskInr).HasPrecision(18, 2);
             e.HasIndex(x => x.IsClosed);
             e.HasIndex(x => x.ProposalId);
             e.HasIndex(x => x.StrategyName);
+            e.HasIndex(x => x.PortfolioId);
+        });
+
+        modelBuilder.Entity<PortfolioEntity>(e =>
+        {
+            e.ToTable("portfolios");
+            e.HasKey(x => x.PortfolioId);
+            e.Property(x => x.OwnerKey).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.MaxRiskInr).HasPrecision(18, 2);
+            e.HasIndex(x => new { x.OwnerKey, x.Name }).IsUnique();
+            e.HasIndex(x => new { x.OwnerKey, x.Status });
+        });
+
+        modelBuilder.Entity<PortfolioLedgerEntryEntity>(e =>
+        {
+            e.ToTable("portfolio_ledger_entries");
+            e.HasKey(x => x.EntryId);
+            e.Property(x => x.EntryType).HasConversion<string>().HasMaxLength(24);
+            e.Property(x => x.AmountInr).HasPrecision(18, 2);
+            e.Property(x => x.BalanceAfterInr).HasPrecision(18, 2);
+            e.Property(x => x.Reference).HasMaxLength(200).IsRequired();
+            e.Property(x => x.CreatedBy).HasMaxLength(200).IsRequired();
+            e.HasIndex(x => new { x.PortfolioId, x.CreatedAtUtc });
+            e.HasIndex(x => new { x.PortfolioId, x.Reference, x.EntryType }).IsUnique();
         });
     }
 }

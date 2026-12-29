@@ -30,6 +30,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
     private readonly IExecutionSettingsService? _executionSettings;
     private readonly IMarketRealtimePublisher? _realtime;
     private readonly IClock _clock;
+    private readonly IPortfolioService? _portfolioService;
     private readonly ILogger<ProposalOrchestrator> _logger;
     private readonly SemaphoreSlim _slotLock = new(1, 1);
 
@@ -53,7 +54,8 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         IClock clock,
         ILogger<ProposalOrchestrator> logger,
         IExecutionSettingsService? executionSettings = null,
-        IMarketRealtimePublisher? realtime = null)
+        IMarketRealtimePublisher? realtime = null,
+        IPortfolioService? portfolioService = null)
     {
         _dhanRestClient = dhanRestClient;
         _scripMaster = scripMaster;
@@ -74,6 +76,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         _executionSettings = executionSettings;
         _realtime = realtime;
         _clock = clock;
+        _portfolioService = portfolioService;
         _logger = logger;
     }
 
@@ -87,6 +90,9 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var nowUtc = _clock.UtcNow;
         var todayIst = IstTime.TodayIst(nowUtc);
         var mode = ActiveMode;
+        var executionPortfolio = _portfolioService is null
+            ? null
+            : await _portfolioService.GetExecutionPortfolioAsync("default", mode, ct);
 
         var futRisk = Math.Abs(signal.FuturesPrice - signal.StructuralSlFutures);
         var futTarget = signal.Direction == TradeDirection.LongCE
@@ -180,7 +186,8 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             aiResult.SummaryRationale,
             ProposalStatus.Created,
             nowUtc,
-            nowUtc.AddSeconds(_tradingOptions.ProposalTtlSeconds));
+             nowUtc.AddSeconds(_tradingOptions.ProposalTtlSeconds),
+             PortfolioId: executionPortfolio?.PortfolioId);
 
         await _proposalRepo.CreateAsync(proposal, ct);
         await LogSignalOutcomeAsync(
@@ -388,7 +395,8 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
                     false,
                     StrategyName: strategyName,
                     ExecutionMode: execMode,
-                    MaxRiskInr: scaledMaxRisk);
+                     MaxRiskInr: scaledMaxRisk,
+                     PortfolioId: proposal.PortfolioId);
 
                 await _positionMonitor.RegisterPositionAsync(position, ct);
 

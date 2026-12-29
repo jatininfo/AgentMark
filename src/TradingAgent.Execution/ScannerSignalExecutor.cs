@@ -33,6 +33,7 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
     private readonly ITelegramHitlService _telegram;
     private readonly RiskOptions _riskOptions;
     private readonly IClock _clock;
+    private readonly IPortfolioService? _portfolioService;
     private readonly ILogger<ScannerSignalExecutor> _logger;
     private readonly IMarketFeedSubscriptionManager? _subscriptionManager;
     private readonly IMarketRealtimePublisher? _realtime;
@@ -52,7 +53,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         IClock clock,
         ILogger<ScannerSignalExecutor> logger,
         IMarketFeedSubscriptionManager? subscriptionManager = null,
-        IMarketRealtimePublisher? realtime = null)
+        IMarketRealtimePublisher? realtime = null,
+        IPortfolioService? portfolioService = null)
     {
         _settings = settings;
         _executionAdapter = executionAdapter;
@@ -65,6 +67,7 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         _telegram = telegram;
         _riskOptions = riskOptions.Value;
         _clock = clock;
+        _portfolioService = portfolioService;
         _logger = logger;
         _subscriptionManager = subscriptionManager;
         _realtime = realtime;
@@ -74,6 +77,9 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
     {
         var cfg = _settings.Current;
         var modeLabel = cfg.ExecutionMode.ToString().ToUpperInvariant();
+        var portfolioId = _portfolioService is null
+            ? (Guid?)null
+            : (await _portfolioService.GetExecutionPortfolioAsync("default", cfg.ExecutionMode, ct)).PortfolioId;
         var nowUtc = _clock.UtcNow;
         var todayIst = IstTime.TodayIst(nowUtc);
 
@@ -183,7 +189,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                             Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
                             entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
                             [$"Scanner: {run.ScannerId}", c.Explanation],
-                            ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes));
+                             ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes),
+                             PortfolioId: portfolioId);
 
                         await _proposalRepo.CreateAsync(hitlProposal, ct);
                         await _redis.SetLtpAsync(securityId, entry, ct);
@@ -208,7 +215,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                         Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
                         entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
                         [$"Scanner: {run.ScannerId}", c.Explanation],
-                        ProposalStatus.Notified, nowUtc, nowUtc.AddMinutes(5));
+                         ProposalStatus.Notified, nowUtc, nowUtc.AddMinutes(5),
+                         PortfolioId: portfolioId);
 
                     await _proposalRepo.CreateAsync(proposal, ct);
                     await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Notified, "Auto-evaluating scanner setup", ct: ct);
@@ -228,7 +236,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                     await _auditRepo.AddAsync(new OrderAuditRecord(
                         Guid.NewGuid(), proposal.ProposalId, corrId, orderRes.BrokerOrderId, securityId,
                         c.Symbol, OrderSide.Buy, OrderType.Market, qty, entry, 0m,
-                        orderRes.AverageFillPrice, orderRes.Status, modeLabel, orderRes.ErrorMessage, _clock.UtcNow), ct);
+                         orderRes.AverageFillPrice, orderRes.Status, modeLabel, orderRes.ErrorMessage, _clock.UtcNow,
+                         proposal.PortfolioId), ct);
 
                     if (!orderRes.Succeeded)
                     {
@@ -247,7 +256,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                         hardSlPct, 60, 0.02m, _clock.UtcNow, null, false, false, false,
                         StrategyName: run.ScannerId,
                         ExecutionMode: modeLabel,
-                        MaxRiskInr: maxRisk);
+                         MaxRiskInr: maxRisk,
+                         PortfolioId: proposal.PortfolioId);
 
                     await _positionMonitor.RegisterPositionAsync(position, ct);
 

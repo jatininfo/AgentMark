@@ -170,6 +170,7 @@ export const IntelligencePage: React.FC<Props> = ({
                     <th>Geo / Category</th>
                     <th>Severity</th>
                     <th>Verification</th>
+                    <th>Impact</th>
                     <th className="num">Sentiment</th>
                     <th>Sectors</th>
                     <th>Published (IST)</th>
@@ -191,6 +192,7 @@ export const IntelligencePage: React.FC<Props> = ({
                       <td>{n.geography}<div className="muted" style={{ fontSize: 11 }}>{n.category}</div></td>
                       <td><span className={`badge ${enumLabel(n.severity, SEVERITY_NAMES) === 'Critical' || enumLabel(n.severity, SEVERITY_NAMES) === 'High' ? 'red' : 'amber'}`}>{enumLabel(n.severity, SEVERITY_NAMES)}</span></td>
                       <td><span className="badge blue">{enumLabel(n.verificationStatus, VERIFICATION_NAMES)}</span></td>
+                      <td><span className={`badge ${n.impactColor === 'GREEN' ? 'green' : n.impactColor === 'RED' ? 'red' : 'amber'}`}>{n.impactColor ?? 'AMBER'}</span></td>
                       <td className={`num mono ${n.sentimentScore >= 58 ? 'pos' : n.sentimentScore <= 42 ? 'neg' : 'warn'}`}>{n.sentimentScore.toFixed(0)}</td>
                       <td style={{ fontSize: 11 }}>{n.affectedSectors.join(', ') || 'Broad'}</td>
                       <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(n.publishedAtUtc)}</td>

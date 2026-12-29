@@ -56,6 +56,15 @@ docker inspect --format '{{.State.Health.Status}}' trading-agent-redis
 Invoke-WebRequest http://localhost:8081/health | Select-Object -ExpandProperty Content
 Invoke-WebRequest http://localhost:8081/status | Select-Object -ExpandProperty Content
 
+# Portfolio dashboard workflow (requires an authenticated dashboard when
+# DASHBOARD_AUTH_TOKEN / read authentication is enabled):
+#   Open http://localhost:3000/, choose Portfolios, create/select Virtual or
+#   Real, deposit virtual starting cash, and optionally set a risk cap.
+# Portfolio tables and additive columns are bootstrapped automatically by the
+# application on startup when AutoMigrateDatabase is enabled. Existing volumes
+# do not need to be deleted; use --volumes only when intentionally resetting
+# all local PostgreSQL and Redis data.
+
 # Follow logs for the whole stack or for one service.
 docker compose logs -f
 docker compose logs -f trading-agent

@@ -21,6 +21,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const body = await res.json();
       if (body?.error) msg = body.error;
+      else if (body?.detail) msg = body.detail;
+      else if (body?.title) msg = body.title;
+      else if (Array.isArray(body?.errors)) msg = body.errors.flatMap((x: unknown) => Array.isArray(x) ? x : [x]).join(', ');
     } catch {
       // ignore json parse failure
     }

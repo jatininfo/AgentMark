@@ -23,6 +23,7 @@ using TradingAgent.Host.Hubs;
 using TradingAgent.Host.Services;
 using TradingAgent.Host.Workers;
 using TradingAgent.Infrastructure.BackgroundJobs;
+using TradingAgent.Infrastructure;
 using TradingAgent.Infrastructure.Persistence;
 using TradingAgent.Infrastructure.Redis;
 using TradingAgent.Infrastructure.Telegram;
@@ -102,6 +103,7 @@ builder.Services.AddSingleton<ITradeProposalRepository, PostgresTradeProposalRep
 builder.Services.AddSingleton<IOrderAuditRepository, PostgresOrderAuditRepository>();
 builder.Services.AddSingleton<IStrategySignalLogRepository, PostgresStrategySignalLogRepository>();
 builder.Services.AddSingleton<IPositionRepository, PostgresPositionRepository>();
+builder.Services.AddSingleton<IPortfolioService, PortfolioService>();
 
 // Redis cache & distributed locks.
 var redisConn = builder.Configuration.GetSection(InfrastructureOptions.SectionName).Get<InfrastructureOptions>()?.RedisConnectionString
@@ -380,6 +382,7 @@ if (infraOpt.AutoMigrateDatabase)
         var dbFactory = app.Services.GetRequiredService<IDbContextFactory<TradingDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync();
         await db.Database.EnsureCreatedAsync();
+         await PortfolioSchemaBootstrapper.EnsureSchemaAsync(dbFactory);
         await UniversalSchemaBootstrapper.EnsureTablesCreatedAsync(dbFactory);
     }
     catch (Exception ex)

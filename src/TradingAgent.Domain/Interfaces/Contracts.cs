@@ -153,6 +153,21 @@ public interface IPositionRepository
     Task<PositionState?> GetByIdAsync(Guid positionId, CancellationToken ct = default);
 }
 
+public interface IPortfolioService
+{
+    Task<IReadOnlyList<Portfolio>> GetPortfoliosAsync(string ownerKey, CancellationToken ct = default);
+    Task<Portfolio?> GetByIdAsync(Guid portfolioId, string ownerKey, CancellationToken ct = default);
+    Task<Portfolio> CreateAsync(string ownerKey, CreatePortfolioRequest request, CancellationToken ct = default);
+    Task<Portfolio> SelectAsync(Guid portfolioId, string ownerKey, CancellationToken ct = default);
+    Task<Portfolio> GetExecutionPortfolioAsync(string ownerKey, ExecutionMode executionMode, CancellationToken ct = default);
+    Task<PortfolioLedgerEntry> DepositAsync(Guid portfolioId, string ownerKey, PortfolioCashMovementRequest request, CancellationToken ct = default);
+    Task<PortfolioLedgerEntry> WithdrawAsync(Guid portfolioId, string ownerKey, PortfolioCashMovementRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<PortfolioLedgerEntry>> GetLedgerAsync(Guid portfolioId, string ownerKey, int limit = 100, CancellationToken ct = default);
+    Task<Portfolio> SetRiskLimitAsync(Guid portfolioId, string ownerKey, PortfolioRiskLimitRequest request, CancellationToken ct = default);
+    Task<PortfolioSummary> GetSummaryAsync(Guid portfolioId, string ownerKey, CancellationToken ct = default);
+    Task<bool> CanOpenPositionAsync(Guid portfolioId, string ownerKey, decimal requiredRiskInr, CancellationToken ct = default);
+}
+
 public interface IRedisStateService
 {
     Task<bool> TryAcquireProposalLockAsync(Guid proposalId, TimeSpan ttl, CancellationToken ct = default);

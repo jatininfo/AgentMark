@@ -15,6 +15,14 @@ export interface ProviderRegistryEntry {
   isConfigured: boolean;
 }
 
+export interface NewsSentiment {
+  symbol?: string | null;
+  overallSentiment: number;
+  totalEvents: number;
+  evidence?: string;
+  byGeography: Array<{ geography: string; count: number; avgSentiment: number }>;
+}
+
 export interface DataQualityIssue {
   dataset: string;
   status: string | number;
@@ -200,6 +208,8 @@ export interface NewsItem {
   affectedEntities: string[];
   affectedSectors: string[];
   affectedCommodities: string[];
+  impact?: 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL' | string;
+  impactColor?: 'GREEN' | 'RED' | 'AMBER' | string;
 }
 
 export interface MacroSnapshot {

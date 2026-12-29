@@ -345,11 +345,17 @@ public static class UniversalEngineEndpoints
         });
 
         // --- INTELLIGENCE / NEWS / MACRO / FII-DII ---
-        read.MapGet("/news/latest", async (string? category, string? geography, int? limit, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
+        read.MapGet("/news/latest", async (string? category, string? geography, string? symbol, int? limit, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
         {
             try
             {
                 var items = await repo.GetNewsAsync(category, geography, limit ?? 60, ct);
+                if (!string.IsNullOrWhiteSpace(symbol))
+                {
+                    var normalized = symbol.Trim().ToUpperInvariant();
+                    items = items.Where(n => n.AffectedEntities.Any(e => e.Equals(normalized, StringComparison.OrdinalIgnoreCase)
+                        || n.Headline.Contains(normalized, StringComparison.OrdinalIgnoreCase))).ToList();
+                }
                 return Results.Ok(new { items, count = items.Count, generatedAtUtc = clock.UtcNow });
             }
             catch (Exception ex) { return Results.Ok(new { items = Array.Empty<object>(), count = 0, error = ex.Message, generatedAtUtc = clock.UtcNow }); }
@@ -390,14 +396,35 @@ public static class UniversalEngineEndpoints
             return Results.Ok(new { items = geo, count = geo.Count, generatedAtUtc = clock.UtcNow });
         });
 
-        read.MapGet("/news/sentiment", async (IUniversalRepository repo, IClock clock, CancellationToken ct) =>
+        read.MapGet("/news/sentiment", async (string? symbol, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
         {
             var items = await repo.GetNewsAsync(limit: 100, ct: ct);
+            if (!string.IsNullOrWhiteSpace(symbol))
+            {
+                var normalized = symbol.Trim().ToUpperInvariant();
+                items = items.Where(n => n.AffectedEntities.Any(e => e.Equals(normalized, StringComparison.OrdinalIgnoreCase)
+                    || n.Headline.Contains(normalized, StringComparison.OrdinalIgnoreCase))).ToList();
+            }
             var avg = items.Count > 0 ? Math.Round(items.Average(n => n.SentimentScore), 1) : 50m;
             var byGeo = items.GroupBy(n => n.Geography)
                 .Select(g => new { geography = g.Key, count = g.Count(), avgSentiment = Math.Round(g.Average(n => n.SentimentScore), 1) })
                 .ToList();
-            return Results.Ok(new { overallSentiment = avg, totalEvents = items.Count, byGeography = byGeo, generatedAtUtc = clock.UtcNow });
+            return Results.Ok(new { symbol, overallSentiment = avg, totalEvents = items.Count, byGeography = byGeo,
+                evidence = items.Count == 0 ? "INSUFFICIENT_EVIDENCE" : items.Count < 3 ? "LIMITED" : "SUFFICIENT",
+                generatedAtUtc = clock.UtcNow });
+        });
+
+        read.MapGet("/news/sentiment/{symbol}", async (string symbol, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
+        {
+            var normalized = symbol.Trim().ToUpperInvariant();
+            var items = (await repo.GetNewsAsync(limit: 200, ct: ct))
+                .Where(n => n.AffectedEntities.Any(e => e.Equals(normalized, StringComparison.OrdinalIgnoreCase)
+                    || n.Headline.Contains(normalized, StringComparison.OrdinalIgnoreCase))).ToList();
+            var score = items.Count == 0 ? 50m : Math.Round(items.Average(n => n.SentimentScore), 1);
+            return Results.Ok(new { symbol = normalized, sentimentScore = score, eventCount = items.Count,
+                impact = score >= 60m ? "POSITIVE" : score <= 40m ? "NEGATIVE" : "NEUTRAL",
+                evidence = items.Count == 0 ? "INSUFFICIENT_EVIDENCE" : items.Count < 3 ? "LIMITED" : "SUFFICIENT",
+                generatedAtUtc = clock.UtcNow });
         });
 
         write.MapPost("/news/refresh", async (IEnumerable<INewsProvider> providers, IUniversalRepository repo, IProviderRegistry registry, IClock clock, CancellationToken ct) =>

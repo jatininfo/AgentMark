@@ -5,6 +5,46 @@ export interface AuthStatus {
   generatedAtUtc: string;
 }
 
+export interface Portfolio {
+  portfolioId: string;
+  ownerKey: string;
+  name: string;
+  type: string | number;
+  status: string | number;
+  createdAtUtc: string;
+  maxRiskInr: number;
+}
+
+export interface PortfolioSummary {
+  portfolioId: string;
+  name: string;
+  type: string | number;
+  status: string | number;
+  depositedInr: number;
+  withdrawnInr: number;
+  cashBalanceInr: number;
+  openExposureInr: number;
+  realizedPnlInr: number;
+  unrealizedPnlInr: number;
+  equityInr: number;
+  availableBuyingPowerInr: number;
+  portfolioRiskCapInr: number;
+  totalPnlInr: number;
+  calculatedAtUtc: string;
+}
+
+export interface PortfolioLedgerEntry {
+  entryId: string;
+  portfolioId: string;
+  entryType: string;
+  amountInr: number;
+  balanceAfterInr: number;
+  reference: string;
+  notes: string | null;
+  createdAtUtc: string;
+  createdBy: string;
+}
+
 export interface OverviewResponse {
   executionMode: string;
   isSystemHalted: boolean;
@@ -79,6 +119,7 @@ export interface OverviewResponse {
     telegramConfigured: boolean;
   };
   generatedAtUtc: string;
+  portfolio?: PortfolioSummary | null;
 }
 
 export interface DependencyCheck {
@@ -99,6 +140,7 @@ export interface HealthResponse {
 export interface OpenPosition {
   positionId: string;
   proposalId: string;
+  portfolioId?: string | null;
   underlying: string;
   futuresSecurityId: string;
   optionSecurityId: string;
@@ -139,6 +181,7 @@ export interface OpenPosition {
 export interface ClosedPosition {
   positionId: string;
   proposalId: string;
+  portfolioId?: string | null;
   underlying: string;
   tradingSymbol: string;
   direction: string;
@@ -186,6 +229,7 @@ export interface PositionsResponse {
     worstTradeInr: number;
     dailyPnlSeries: DailyPnlPoint[];
   };
+  portfolioSummaries?: PortfolioSummary[];
   dbError?: string | null;
   generatedAtUtc: string;
 }

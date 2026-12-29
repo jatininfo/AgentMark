@@ -6,6 +6,27 @@ public enum ExecutionMode
     Live = 1
 }
 
+public enum PortfolioType
+{
+    Virtual = 0,
+    Real = 1
+}
+
+public enum PortfolioStatus
+{
+    Active = 0,
+    Archived = 1
+}
+
+public enum PortfolioLedgerEntryType
+{
+    Deposit = 0,
+    Withdrawal = 1,
+    RealizedPnl = 2,
+    TradeDebit = 3,
+    TradeCredit = 4
+}
+
 public enum TradeDirection
 {
     LongCE = 0,

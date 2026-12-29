@@ -77,7 +77,8 @@ public sealed record TradeProposal(
     DateTime ExpiresAtUtc,
     DateTime? DecidedAtUtc = null,
     string? DecisionNotes = null,
-    long? TelegramMessageId = null);
+    long? TelegramMessageId = null,
+    Guid? PortfolioId = null);
 
 public sealed record OrderRequest(
     string CorrelationId,
@@ -163,7 +164,9 @@ public sealed record PositionState(
     string ExecutionMode = "PAPER",
     decimal MaxFavorableExcursionPct = 0m,
     decimal MaxAdverseExcursionPct = 0m,
-    decimal MaxRiskInr = 0m);
+    decimal MaxRiskInr = 0m,
+    Guid? PortfolioId = null,
+    int BrokerExitFilledQuantity = 0);
 
 public sealed record RiskGateResult(
     bool Allowed,
@@ -198,7 +201,8 @@ public sealed record OrderAuditRecord(
     BrokerOrderStatus Status,
     string ExecutionMode,
     string? ErrorMessage,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    Guid? PortfolioId = null);
 
 public sealed record StrategySignalLogRecord(
     Guid LogId,

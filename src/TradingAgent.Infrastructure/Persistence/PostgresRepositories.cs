@@ -62,6 +62,7 @@ public sealed class PostgresTradeProposalRepository : ITradeProposalRepository
     private static TradeProposalEntity ToEntity(TradeProposal p) => new()
     {
         ProposalId = p.ProposalId,
+            PortfolioId = p.PortfolioId,
         SignalId = p.SignalId,
         Underlying = p.Underlying,
         Direction = p.Direction,
@@ -91,7 +92,7 @@ public sealed class PostgresTradeProposalRepository : ITradeProposalRepository
             e.ProposalId, e.SignalId, e.Underlying, e.Direction, contract,
             e.Quantity, e.Lots, e.EntryPrice, e.HardSlPrice, e.Target1Price,
             e.StructuralSlFutures, e.MaxRiskInr, e.AiConfidenceScore, rationale,
-            e.Status, e.CreatedAtUtc, e.ExpiresAtUtc, e.DecidedAtUtc, e.DecisionNotes, e.TelegramMessageId);
+            e.Status, e.CreatedAtUtc, e.ExpiresAtUtc, e.DecidedAtUtc, e.DecisionNotes, e.TelegramMessageId, e.PortfolioId);
     }
 }
 
@@ -108,6 +109,7 @@ public sealed class PostgresOrderAuditRepository : IOrderAuditRepository
         {
             AuditId = r.AuditId,
             ProposalId = r.ProposalId,
+            PortfolioId = r.PortfolioId,
             CorrelationId = r.CorrelationId,
             BrokerOrderId = r.BrokerOrderId,
             SecurityId = r.SecurityId,
@@ -136,7 +138,7 @@ public sealed class PostgresOrderAuditRepository : IOrderAuditRepository
         return items.Select(e => new OrderAuditRecord(
             e.AuditId, e.ProposalId, e.CorrelationId, e.BrokerOrderId, e.SecurityId,
             e.TradingSymbol, e.Side, e.OrderType, e.Quantity, e.RequestedPrice,
-            e.TriggerPrice, e.FillPrice, e.Status, e.ExecutionMode, e.ErrorMessage, e.CreatedAtUtc)).ToList();
+            e.TriggerPrice, e.FillPrice, e.Status, e.ExecutionMode, e.ErrorMessage, e.CreatedAtUtc, e.PortfolioId)).ToList();
     }
 
     public async Task<IReadOnlyList<OrderAuditRecord>> GetRecentAsync(int limit = 15, CancellationToken ct = default)
@@ -149,7 +151,7 @@ public sealed class PostgresOrderAuditRepository : IOrderAuditRepository
         return items.Select(e => new OrderAuditRecord(
             e.AuditId, e.ProposalId, e.CorrelationId, e.BrokerOrderId, e.SecurityId,
             e.TradingSymbol, e.Side, e.OrderType, e.Quantity, e.RequestedPrice,
-            e.TriggerPrice, e.FillPrice, e.Status, e.ExecutionMode, e.ErrorMessage, e.CreatedAtUtc)).ToList();
+            e.TriggerPrice, e.FillPrice, e.Status, e.ExecutionMode, e.ErrorMessage, e.CreatedAtUtc, e.PortfolioId)).ToList();
     }
 }
 
@@ -225,6 +227,7 @@ public sealed class PostgresPositionRepository : IPositionRepository
         }
 
         existing.ProposalId = p.ProposalId;
+        existing.PortfolioId = p.PortfolioId;
         existing.Underlying = p.Underlying;
         existing.FuturesSecurityId = p.FuturesSecurityId;
         existing.OptionSecurityId = p.OptionSecurityId;
@@ -255,6 +258,7 @@ public sealed class PostgresPositionRepository : IPositionRepository
         existing.MaxFavorableExcursionPct = p.MaxFavorableExcursionPct;
         existing.MaxAdverseExcursionPct = p.MaxAdverseExcursionPct;
         existing.MaxRiskInr = p.MaxRiskInr;
+        existing.BrokerExitFilledQuantity = p.BrokerExitFilledQuantity;
 
         await db.SaveChangesAsync(ct);
     }
@@ -290,5 +294,6 @@ public sealed class PostgresPositionRepository : IPositionRepository
         e.HardSlPct, e.TimeStopMinutes, e.TimeStopTargetPct, e.OpenedAtUtc, e.BrokerHardSlOrderId,
         e.IsTarget1Hit, e.IsBreakevenMoved, e.IsClosed, e.RealizedPnlInr, e.ExitPrice,
         e.ExitReason, e.ClosedAtUtc, e.StrategyName, e.ExecutionMode,
-        e.MaxFavorableExcursionPct, e.MaxAdverseExcursionPct, e.MaxRiskInr);
+        e.MaxFavorableExcursionPct, e.MaxAdverseExcursionPct, e.MaxRiskInr, e.PortfolioId,
+        e.BrokerExitFilledQuantity);
 }

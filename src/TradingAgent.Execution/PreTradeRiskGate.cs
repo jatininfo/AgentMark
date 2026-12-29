@@ -20,6 +20,7 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
     private readonly IPositionMonitor _positionMonitor;
     private readonly IDhanRestClient _dhanRestClient;
     private readonly IClock _clock;
+    private readonly IPortfolioService? _portfolioService;
     private readonly ILogger<PreTradeRiskGate> _logger;
 
     public PreTradeRiskGate(
@@ -29,7 +30,8 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
         IPositionMonitor positionMonitor,
         IDhanRestClient dhanRestClient,
         IClock clock,
-        ILogger<PreTradeRiskGate> logger)
+        ILogger<PreTradeRiskGate> logger,
+        IPortfolioService? portfolioService = null)
     {
         _riskOptions = riskOptions.Value;
         _tradingOptions = tradingOptions.Value;
@@ -37,6 +39,7 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
         _positionMonitor = positionMonitor;
         _dhanRestClient = dhanRestClient;
         _clock = clock;
+        _portfolioService = portfolioService;
         _logger = logger;
     }
 
@@ -54,6 +57,20 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
         if (nowUtc > proposal.ExpiresAtUtc)
         {
             return Reject($"Proposal expired at {proposal.ExpiresAtUtc:O} (now {nowUtc:O}).");
+        }
+
+        if (_portfolioService is not null && proposal.PortfolioId is null)
+        {
+            return Reject("Trade proposal has no portfolio assigned.");
+        }
+
+        var portfolioRisk = proposal.Lots > 0
+            ? proposal.MaxRiskInr * requestedLots / proposal.Lots
+            : proposal.MaxRiskInr;
+        if (_portfolioService is not null &&
+            !await _portfolioService.CanOpenPositionAsync(proposal.PortfolioId!.Value, "default", portfolioRisk, ct))
+        {
+            return Reject("Portfolio buying power or portfolio risk cap is insufficient.");
         }
 
         // 2. Kill-switch check.

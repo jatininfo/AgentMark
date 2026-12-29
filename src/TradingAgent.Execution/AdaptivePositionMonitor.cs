@@ -122,7 +122,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             position.HardSlPrice);
 
         var slResult = await _executionAdapter.PlaceOrderAsync(slRequest, ct);
-        await LogAuditAsync(position.ProposalId, slRequest, slResult, position.ExecutionMode, ct);
+        await LogAuditAsync(position.ProposalId, position.PortfolioId, slRequest, slResult, position.ExecutionMode, ct);
 
         if (slResult.Succeeded && !string.IsNullOrWhiteSpace(slResult.BrokerOrderId))
         {
@@ -284,15 +284,44 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
 
         if (matching is null) return;
 
-        if (orderUpdate.Status == BrokerOrderStatus.Traded)
+        if (orderUpdate.Status is BrokerOrderStatus.PartTraded or BrokerOrderStatus.Traded)
         {
             var gate = _positionLocks.GetOrAdd(matching.PositionId, _ => new SemaphoreSlim(1, 1));
             await gate.WaitAsync(ct);
             try
             {
                 if (!_positions.TryGetValue(matching.PositionId, out var current) || current.IsClosed) return;
+                var cumulativeFilled = Math.Max(current.BrokerExitFilledQuantity, orderUpdate.FilledQuantity);
+                var newlyFilled = cumulativeFilled - current.BrokerExitFilledQuantity;
+                if (newlyFilled <= 0) return;
+
+                var fillQuantity = Math.Min(newlyFilled, current.RemainingQuantity);
+                var fillPrice = orderUpdate.AverageTradedPrice > 0m
+                    ? orderUpdate.AverageTradedPrice
+                    : current.EntryPrice;
+                var pnl = (fillPrice - current.EntryPrice) * fillQuantity;
+                var remaining = current.RemainingQuantity - fillQuantity;
                 var reason = current.IsBreakevenMoved ? ExitReason.BreakevenStop : ExitReason.HardPremiumStopLoss;
-                await FinalizePositionClosedAsync(current, orderUpdate.AverageTradedPrice, reason, cancelBrokerSl: false, ct);
+                var updated = current with
+                {
+                    RemainingQuantity = remaining,
+                    RealizedPnlInr = current.RealizedPnlInr + pnl,
+                    BrokerExitFilledQuantity = cumulativeFilled,
+                    IsClosed = remaining == 0,
+                    ExitPrice = remaining == 0 ? fillPrice : current.ExitPrice,
+                    ExitReason = remaining == 0 ? reason : current.ExitReason,
+                    ClosedAtUtc = remaining == 0 ? _clock.UtcNow : current.ClosedAtUtc
+                };
+                _positions[updated.PositionId] = updated;
+                await _positionRepository.UpsertAsync(updated, ct);
+                await _redis.AddDailyPnlAsync(IstTime.TodayIst(_clock.UtcNow), pnl, ct);
+                await PublishPositionChangedAsync(remaining == 0 ? "closed" : "partially-closed", updated, fillPrice, ct);
+
+                if (remaining == 0)
+                {
+                    await _telegram.SendAlertAsync(
+                        $"📌 CLOSED [{reason}]: {updated.TradingSymbol}\nExit: ₹{fillPrice:0.00} | Trade P&L: ₹{updated.RealizedPnlInr:+0.00;-0.00}", ct);
+                }
             }
             finally
             {
@@ -346,7 +375,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             marketLtp);
 
         var t1Result = await _executionAdapter.PlaceOrderAsync(t1Request, ct);
-        await LogAuditAsync(current.ProposalId, t1Request, t1Result, current.ExecutionMode, ct);
+        await LogAuditAsync(current.ProposalId, current.PortfolioId, t1Request, t1Result, current.ExecutionMode, ct);
 
         if (!t1Result.Succeeded)
         {
@@ -404,7 +433,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             referenceLtp);
 
         var exitResult = await _executionAdapter.PlaceOrderAsync(exitRequest, ct);
-        await LogAuditAsync(current.ProposalId, exitRequest, exitResult, current.ExecutionMode, ct);
+        await LogAuditAsync(current.ProposalId, current.PortfolioId, exitRequest, exitResult, current.ExecutionMode, ct);
 
         var fillPrice = exitResult.AverageFillPrice ?? referenceLtp;
         await FinalizePositionClosedAsync(current, fillPrice, reason, cancelBrokerSl: false, ct);
@@ -503,7 +532,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             : DhanExchangeSegment.NseFno;
     }
 
-    private Task LogAuditAsync(Guid proposalId, OrderRequest req, OrderResult result, string? executionMode, CancellationToken ct) =>
+    private Task LogAuditAsync(Guid proposalId, Guid? portfolioId, OrderRequest req, OrderResult result, string? executionMode, CancellationToken ct) =>
         _auditRepository.AddAsync(new OrderAuditRecord(
             Guid.NewGuid(),
             proposalId,
@@ -520,5 +549,6 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             result.Status,
             string.IsNullOrWhiteSpace(executionMode) ? _tradingOptions.ExecutionMode.ToString().ToUpperInvariant() : executionMode,
             result.ErrorMessage,
-            _clock.UtcNow), ct);
+            _clock.UtcNow,
+            portfolioId), ct);
 }

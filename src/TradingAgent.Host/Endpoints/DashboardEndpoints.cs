@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using TradingAgent.Analytics;
 using TradingAgent.Domain.Configuration;
@@ -98,13 +99,14 @@ public static class DashboardEndpoints
             IOptionChainSnapshotStore oiStore,
             IRedisStateService redis,
             IVixProvider vix,
+             IPortfolioService portfolioService,
             IClock clock,
             CancellationToken ct) =>
         {
             var payload = await BuildOverviewAsync(
                 tradingOpt.Value, riskOpt.Value, strategyOpt.Value, aiOpt.Value, tgOpt.Value,
                 execSettings.Current, feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
-                scripMaster, candleFeed, oiStore, redis, vix, clock, ct);
+                 scripMaster, candleFeed, oiStore, redis, vix, portfolioService, clock, ct);
             return Results.Ok(payload);
         });
 
@@ -133,11 +135,18 @@ public static class DashboardEndpoints
             IPositionRepository positionRepo,
             IRedisStateService redis,
             IClock clock,
+             IPortfolioService portfolioService,
             CancellationToken ct) =>
         {
             var nowUtc = clock.UtcNow;
             var openList = new List<object>();
             decimal totalUnrealized = 0m;
+             var portfolioSummaries = new List<PortfolioSummary>();
+             foreach (var portfolio in await portfolioService.GetPortfoliosAsync("default", ct))
+             {
+                 try { portfolioSummaries.Add(await portfolioService.GetSummaryAsync(portfolio.PortfolioId, "default", ct)); }
+                 catch { }
+             }
 
             foreach (var p in monitor.OpenPositions)
             {
@@ -155,6 +164,7 @@ public static class DashboardEndpoints
                 openList.Add(new
                 {
                     p.PositionId,
+                     p.PortfolioId,
                     p.ProposalId,
                     p.Underlying,
                     p.FuturesSecurityId,
@@ -215,6 +225,7 @@ public static class DashboardEndpoints
                 closedPositions = closed.Select(p => new
                 {
                     p.PositionId,
+                     p.PortfolioId,
                     p.ProposalId,
                     p.Underlying,
                     p.TradingSymbol,
@@ -240,6 +251,7 @@ public static class DashboardEndpoints
                         : (double?)null
                 }).ToList(),
                 stats,
+                 portfolioSummaries,
                 dbError,
                 generatedAtUtc = nowUtc
             });
@@ -401,6 +413,7 @@ public static class DashboardEndpoints
                 {
                     a.AuditId,
                     a.ProposalId,
+                     a.PortfolioId,
                     a.CorrelationId,
                     a.BrokerOrderId,
                     a.SecurityId,
@@ -930,6 +943,7 @@ public static class DashboardEndpoints
             IOptionChainSnapshotStore oiStore,
             IRedisStateService redis,
             IVixProvider vix,
+             IPortfolioService portfolioService,
             IClock clock) =>
         {
             var ct = httpContext.RequestAborted;
@@ -947,7 +961,7 @@ public static class DashboardEndpoints
                     var overview = await BuildOverviewAsync(
                         tradingOpt.Value, riskOpt.Value, strategyOpt.Value, aiOpt.Value, tgOpt.Value,
                         execSettings.Current, feedStatus, monitor, positionRepo, proposalRepo, signalRepo,
-                        scripMaster, candleFeed, oiStore, redis, vix, clock, ct);
+                         scripMaster, candleFeed, oiStore, redis, vix, portfolioService, clock, ct);
 
                     var json = JsonSerializer.Serialize(overview, SseJsonOptions);
                     await httpContext.Response.WriteAsync($"event: overview\ndata: {json}\n\n", ct);
@@ -975,6 +989,156 @@ public static class DashboardEndpoints
 
         // Write / Interactive user control endpoints (ALWAYS protected when Dashboard:AuthToken is set).
         var write = api.MapGroup("").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
+        const string portfolioOwnerKey = "default";
+        var portfolioRead = api.MapGroup("/portfolios").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: false));
+        var portfolioWrite = api.MapGroup("/portfolios").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
+
+        portfolioRead.MapGet("", async (IPortfolioService portfolios, CancellationToken ct) =>
+            Results.Ok(new { items = await portfolios.GetPortfoliosAsync(portfolioOwnerKey, ct) }));
+
+        portfolioRead.MapGet("/{portfolioId:guid}", async (
+            Guid portfolioId,
+            IPortfolioService portfolios,
+            CancellationToken ct) =>
+        {
+            var portfolio = await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct);
+            return portfolio is null ? Results.NotFound(new { error = "Portfolio not found.", portfolioId }) : Results.Ok(portfolio);
+        });
+
+        portfolioRead.MapGet("/{portfolioId:guid}/summary", async (
+            Guid portfolioId,
+            IPortfolioService portfolios,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(await portfolios.GetSummaryAsync(portfolioId, portfolioOwnerKey, ct));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return Results.NotFound(new { error = ex.Message, portfolioId });
+            }
+        });
+
+        portfolioRead.MapGet("/{portfolioId:guid}/ledger", async (
+            Guid portfolioId,
+            int? limit,
+            IPortfolioService portfolios,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(new { items = await portfolios.GetLedgerAsync(portfolioId, portfolioOwnerKey, limit ?? 100, ct) });
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return Results.NotFound(new { error = ex.Message, portfolioId });
+            }
+        });
+
+        portfolioRead.MapGet("/{portfolioId:guid}/positions", async (
+            Guid portfolioId,
+            int? limit,
+            IPortfolioService portfolios,
+            IPositionRepository positions,
+            CancellationToken ct) =>
+        {
+            if (await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct) is null)
+                return Results.NotFound(new { error = "Portfolio not found.", portfolioId });
+            var items = (await positions.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 5000), ct))
+                .Where(x => x.PortfolioId == portfolioId)
+                .ToList();
+            return Results.Ok(new { items });
+        });
+
+        portfolioRead.MapGet("/{portfolioId:guid}/orders", async (
+            Guid portfolioId,
+            int? limit,
+            IPortfolioService portfolios,
+            IOrderAuditRepository orders,
+            CancellationToken ct) =>
+        {
+            if (await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct) is null)
+                return Results.NotFound(new { error = "Portfolio not found.", portfolioId });
+            var items = (await orders.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 5000), ct))
+                .Where(x => x.PortfolioId == portfolioId)
+                .ToList();
+            return Results.Ok(new { items });
+        });
+
+        portfolioWrite.MapPost("", async (
+            CreatePortfolioRequest body,
+            IPortfolioService portfolios,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Created($"/api/v1/portfolios", await portfolios.CreateAsync(portfolioOwnerKey, body, ct));
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
+            catch (DbUpdateException)
+            {
+                return Results.Problem("Portfolio storage is unavailable. Ensure the database schema is initialized.", statusCode: 503);
+            }
+        });
+
+        portfolioWrite.MapPost("/{portfolioId:guid}/select", async (
+            Guid portfolioId,
+            IPortfolioService portfolios,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(await portfolios.SelectAsync(portfolioId, portfolioOwnerKey, ct));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return Results.NotFound(new { error = ex.Message, portfolioId });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Conflict(new { error = ex.Message, portfolioId });
+            }
+        });
+
+        portfolioWrite.MapPost("/{portfolioId:guid}/deposit", async (
+            Guid portfolioId,
+            PortfolioCashMovementRequest body,
+            IPortfolioService portfolios,
+            CancellationToken ct) => await ApplyCashMovementAsync(portfolioId, body, portfolios.DepositAsync, ct));
+
+        portfolioWrite.MapPost("/{portfolioId:guid}/withdraw", async (
+            Guid portfolioId,
+            PortfolioCashMovementRequest body,
+            IPortfolioService portfolios,
+            CancellationToken ct) => await ApplyCashMovementAsync(portfolioId, body, portfolios.WithdrawAsync, ct));
+
+        portfolioWrite.MapPut("/{portfolioId:guid}/risk-limit", async (
+            Guid portfolioId,
+            PortfolioRiskLimitRequest body,
+            IPortfolioService portfolios,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(await portfolios.SetRiskLimitAsync(portfolioId, portfolioOwnerKey, body, ct));
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return Results.NotFound(new { error = ex.Message, portfolioId });
+            }
+        });
 
         write.MapPost("/proposals/{proposalId:guid}/decision", async (
             Guid proposalId,
@@ -1197,6 +1361,30 @@ public static class DashboardEndpoints
         return app;
     }
 
+    private static async Task<IResult> ApplyCashMovementAsync(
+        Guid portfolioId,
+        PortfolioCashMovementRequest request,
+        Func<Guid, string, PortfolioCashMovementRequest, CancellationToken, Task<PortfolioLedgerEntry>> operation,
+        CancellationToken ct)
+    {
+        try
+        {
+            return Results.Ok(await operation(portfolioId, "default", request, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return Results.BadRequest(new { error = ex.Message });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return Results.NotFound(new { error = ex.Message, portfolioId });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Results.Conflict(new { error = ex.Message, portfolioId });
+        }
+    }
+
     private static async Task<object> BuildOverviewAsync(
         TradingOptions tOpt,
         RiskOptions rOpt,
@@ -1214,6 +1402,7 @@ public static class DashboardEndpoints
         IOptionChainSnapshotStore oiStore,
         IRedisStateService redis,
         IVixProvider vix,
+        IPortfolioService portfolioService,
         IClock clock,
         CancellationToken ct)
     {
@@ -1221,6 +1410,16 @@ public static class DashboardEndpoints
         var nowIst = IstTime.ToIst(nowUtc);
         var todayIst = IstTime.TodayIst(nowUtc);
         var timeIst = IstTime.TimeOfDayIst(nowUtc);
+        PortfolioSummary? portfolioSummary = null;
+        try
+        {
+            var selected = await portfolioService.GetExecutionPortfolioAsync("default", execCfg.ExecutionMode, ct);
+            portfolioSummary = await portfolioService.GetSummaryAsync(selected.PortfolioId, "default", ct);
+        }
+        catch
+        {
+            // Portfolio reporting must not make the existing overview unavailable during startup.
+        }
 
         var (halted, haltReason) = await redis.GetSystemHaltedAsync(ct);
         var realizedPnl = await redis.GetDailyPnlAsync(todayIst, ct);
@@ -1317,6 +1516,7 @@ public static class DashboardEndpoints
         return new
         {
             executionMode = execCfg.ExecutionMode.ToString().ToUpperInvariant(),
+            portfolio = portfolioSummary,
             isSystemHalted = halted,
             haltReason,
             cooldownActive,

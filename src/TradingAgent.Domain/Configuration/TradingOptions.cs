@@ -198,12 +198,15 @@ public sealed class UniversalEngineOptions
     public string[] RssFeeds { get; set; } =
     [
         "https://www.rbi.org.in/pressreleases_rss.xml",
-        "https://www.sebi.gov.in/sebirss.xml"
+        "https://www.sebi.gov.in/sebirss.xml",
+        "https://www.nseindia.com/rss-feed",
+        "https://www.bseindia.com/rss.aspx"
     ];
 
     /// <summary>Optional licensed API keys (always server-side, never returned to browser).</summary>
     public string NewsApiKey { get; set; } = string.Empty;
     public string NewsApiBaseUrl { get; set; } = "https://newsapi.org/v2";
+    public string[] NewsApiQueries { get; set; } = ["India stock market", "NIFTY OR Sensex", "RBI OR Fed OR inflation", "crude oil OR geopolitics"];
     public string AlphaVantageApiKey { get; set; } = string.Empty;
     public string TwelveDataApiKey { get; set; } = string.Empty;
     public string FredApiKey { get; set; } = string.Empty;

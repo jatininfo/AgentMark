@@ -104,6 +104,13 @@ public static class NewsClassifier
         var posHits = PositiveWords.Count(w => text.Contains(w, StringComparison.Ordinal));
         var negHits = NegativeWords.Count(w => text.Contains(w, StringComparison.Ordinal));
         var sentiment = Math.Clamp(50m + (posHits - negHits) * 12m, 0m, 100m);
+        var impact = sentiment >= 60m ? "POSITIVE" : sentiment <= 40m ? "NEGATIVE" : "NEUTRAL";
+        var impactColor = impact switch
+        {
+            "POSITIVE" => "GREEN",
+            "NEGATIVE" => "RED",
+            _ => "AMBER"
+        };
 
         var sectors = SectorRules
             .Where(s => Regex.IsMatch(text, s.Keyword, RegexOptions.IgnoreCase))
@@ -146,6 +153,8 @@ public static class NewsClassifier
             AffectedEntities: entities,
             AffectedSectors: sectors,
             AffectedCommodities: comms,
-            ContentHash: hash);
+            ContentHash: hash,
+            Impact: impact,
+            ImpactColor: impactColor);
     }
 }

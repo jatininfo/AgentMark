@@ -4,6 +4,7 @@ import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
 import {
   Activity,
   BarChart3,
+  BriefcaseBusiness,
   CandlestickChart,
   ClipboardCheck,
   Clock,
@@ -33,6 +34,9 @@ import type {
   OptionChainResponse,
   OrdersResponse,
   OverviewResponse,
+  Portfolio,
+  PortfolioLedgerEntry,
+  PortfolioSummary,
   PerformanceResponse,
   PositionsResponse,
   ProposalsResponse,
@@ -67,9 +71,11 @@ import { IntelligencePage } from './pages/IntelligencePage';
 import { WatchlistsBacktestPage } from './pages/WatchlistsBacktestPage';
 import { ProvidersAdminPage } from './pages/ProvidersAdminPage';
 import { NseMcpPage } from './pages/NseMcpPage';
+import { PortfolioPage } from './pages/PortfolioPage';
 
 type TabId =
   | 'overview'
+  | 'portfolio'
   | 'proposals'
   | 'positions'
   | 'performance'
@@ -85,6 +91,7 @@ type TabId =
 
 const TRADING_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'overview', label: 'Live Desk', icon: <LayoutDashboard size={16} /> },
+  { id: 'portfolio', label: 'Portfolios', icon: <BriefcaseBusiness size={16} /> },
   { id: 'proposals', label: 'Proposals (HITL)', icon: <ClipboardCheck size={16} /> },
   { id: 'positions', label: 'Positions & P&L', icon: <TrendingUp size={16} /> },
   { id: 'performance', label: 'Performance', icon: <Trophy size={16} /> },
@@ -104,6 +111,7 @@ const UME_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
 
 const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   overview: { title: 'Live Trading Command Center', subtitle: 'Real-time execution pipeline, P&L gauges, VIX regime & session clock' },
+  portfolio: { title: 'Portfolio Management', subtitle: 'Manage virtual and real capital, portfolio risk limits, and auditable funding' },
   proposals: { title: 'HITL Trade Proposals', subtitle: 'Approve Full, Half (50%), or Reject proposals synced with Telegram' },
   positions: { title: 'Positions & P&L Analytics', subtitle: 'Live MTM price ladders, adaptive time-stops, equity curve & trade stats' },
   performance: { title: 'Strategy & Trade Performance Evaluation', subtitle: 'Recorded signal gate funnel, net P&L, R-multiples, MFE/MAE, drawdown & expectancy' },
@@ -147,6 +155,7 @@ export function App() {
   const [loginToken, setLoginToken] = useState('');
   const [loginError, setLoginError] = useState('');
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [selectedPortfolioId, setSelectedPortfolioId] = useState<string | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -162,6 +171,58 @@ export function App() {
     }, 5000);
   };
 
+  const invalidatePortfolio = () => {
+    queryClient.invalidateQueries({ queryKey: ['portfolios'] });
+    queryClient.invalidateQueries({ queryKey: ['portfolio-summary'] });
+    queryClient.invalidateQueries({ queryKey: ['portfolio-ledger'] });
+    queryClient.invalidateQueries({ queryKey: ['overview'] });
+    queryClient.invalidateQueries({ queryKey: ['positions'] });
+  };
+
+  const handlePortfolioSelect = async (portfolioId: string) => {
+    setBusyAction('portfolio-select');
+    try {
+      await api.post(`/api/v1/portfolios/${portfolioId}/select`);
+      setSelectedPortfolioId(portfolioId);
+      invalidatePortfolio();
+      pushToast('ok', 'Portfolio selected for the current account.');
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Portfolio selection failed'); }
+    finally { setBusyAction(null); }
+  };
+
+  const handlePortfolioCreate = async (name: string, type: string) => {
+    setBusyAction('portfolio-create');
+    try {
+      const created = await api.post<Portfolio>('/api/v1/portfolios', { name, type: type === 'Real' ? 1 : 0 });
+      setSelectedPortfolioId(created.portfolioId);
+      invalidatePortfolio();
+      pushToast('ok', `Created portfolio ${created.name}.`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Portfolio creation failed'); }
+    finally { setBusyAction(null); }
+  };
+
+  const handlePortfolioCashMovement = async (kind: 'deposit' | 'withdraw', amountInr: number, notes: string) => {
+    if (!selectedPortfolioId) return;
+    setBusyAction(`portfolio-${kind}`);
+    try {
+      await api.post(`/api/v1/portfolios/${selectedPortfolioId}/${kind}`, { amountInr, notes: notes || null });
+      invalidatePortfolio();
+      pushToast('ok', `${kind === 'deposit' ? 'Deposit' : 'Withdrawal'} recorded in the audit ledger.`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : `${kind} failed`); }
+    finally { setBusyAction(null); }
+  };
+
+  const handlePortfolioRiskLimit = async (maxRiskInr: number) => {
+    if (!selectedPortfolioId) return;
+    setBusyAction('portfolio-risk');
+    try {
+      await api.put(`/api/v1/portfolios/${selectedPortfolioId}/risk-limit`, { maxRiskInr });
+      invalidatePortfolio();
+      pushToast('ok', 'Portfolio risk cap updated.');
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Risk cap update failed'); }
+    finally { setBusyAction(null); }
+  };
+
   const authQuery = useQuery({
     queryKey: ['auth'],
     queryFn: () => api.get<AuthStatus>('/api/v1/auth/status'),
@@ -169,6 +230,30 @@ export function App() {
   });
 
   const canRead = !authQuery.data || !authQuery.data.requireAuthForReads || authQuery.data.authenticated;
+
+  const portfoliosQuery = useQuery({
+    queryKey: ['portfolios'],
+    queryFn: () => api.get<{ items: Portfolio[] }>('/api/v1/portfolios'),
+    enabled: canRead && tab === 'portfolio',
+  });
+
+  useEffect(() => {
+    const first = portfoliosQuery.data?.items[0]?.portfolioId;
+    if (first && (!selectedPortfolioId || !portfoliosQuery.data?.items.some((p) => p.portfolioId === selectedPortfolioId))) {
+      setSelectedPortfolioId(first);
+    }
+  }, [portfoliosQuery.data, selectedPortfolioId]);
+
+  const portfolioSummaryQuery = useQuery({
+    queryKey: ['portfolio-summary', selectedPortfolioId],
+    queryFn: () => api.get<PortfolioSummary>(`/api/v1/portfolios/${selectedPortfolioId}/summary`),
+    enabled: canRead && tab === 'portfolio' && selectedPortfolioId !== null,
+  });
+  const portfolioLedgerQuery = useQuery({
+    queryKey: ['portfolio-ledger', selectedPortfolioId],
+    queryFn: () => api.get<{ items: PortfolioLedgerEntry[] }>(`/api/v1/portfolios/${selectedPortfolioId}/ledger?limit=100`),
+    enabled: canRead && tab === 'portfolio' && selectedPortfolioId !== null,
+  });
 
   // Existing TradingAgent queries (unchanged)
   const overviewQuery = useQuery({
@@ -823,6 +908,20 @@ export function App() {
               <Activity size={28} className="muted" />
               <span>Connecting to AgentMark live telemetry…</span>
             </div>
+          )}
+
+          {tab === 'portfolio' && (
+            <PortfolioPage
+              portfolios={portfoliosQuery.data?.items ?? []}
+              selectedId={selectedPortfolioId}
+              summary={portfolioSummaryQuery.data}
+              ledger={portfolioLedgerQuery.data?.items ?? []}
+              busyAction={busyAction}
+              onSelect={handlePortfolioSelect}
+              onCreate={handlePortfolioCreate}
+              onCashMovement={handlePortfolioCashMovement}
+              onRiskLimit={handlePortfolioRiskLimit}
+            />
           )}
 
           {tab === 'proposals' && (

@@ -93,7 +93,8 @@ AI Context (Score: 8/10):
    - Verifies proposal is still `NOTIFIED` and not past the 3-minute TTL.
    - Verifies system is not halted, underlying is not in 30-minute cooldown, daily loss `< 4%`, consecutive losses `< 2`, open positions `< MAX_OPEN_POSITIONS`.
    - Checks live slippage: if option LTP moved more than **`3.0%`** away from the card's `Entry` price, the trade is **automatically aborted** (`⛔ ABORTED BY RISK GATE`) to protect you from chasing.
-   - In `LIVE` mode, verifies available DhanHQ margin covers the order.
+	  - In `LIVE` mode, verifies available DhanHQ margin covers the order.
+   - Verifies the proposal is assigned to the selected portfolio and that portfolio buying power and its optional risk cap can cover the requested risk.
 2. **Entry Execution:**
    - In **`PAPER`** mode: simulates fill at the live Redis LTP (no real money or broker order).
    - In **`LIVE`** mode: sends order to DhanHQ with a unique `correlationId`. If a network timeout occurs, the agent **never blindly retries** — it queries DhanHQ by `correlationId` to reconcile whether the order actually went through.
@@ -109,7 +110,41 @@ AI Context (Score: 8/10):
 
 ---
 
-## 5. Emergency Controls & Commands
+## 5. Portfolio Management
+
+The dashboard's **Portfolios** page separates virtual trading capital from real Dhan-tracked trading. Every strategy, scanner, HITL, and broker trade is assigned to a portfolio before execution.
+
+### Virtual portfolios
+
+1. Open the dashboard and select **Portfolios**.
+2. Create or select a portfolio with type **Virtual**.
+3. Record starting capital with **Deposit**. Virtual portfolios start with zero cash; a deposit is required before a position can pass the buying-power gate.
+4. Use **Withdraw** only for available cash. Withdrawals are rejected when they would make the portfolio cash balance negative.
+5. Optionally set a portfolio risk cap. New positions are rejected when existing open risk plus the requested trade risk exceeds that cap.
+
+Deposits and withdrawals are immutable, signed ledger entries with a balance-after snapshot, reference, timestamp, and creator. The portfolio summary combines ledger cash, open exposure, realized P&L, and Redis-backed unrealized P&L into equity and available buying power.
+
+### Real portfolios
+
+Select or create a **Real** portfolio when `EXECUTION_MODE=LIVE`. Real portfolios track Dhan orders and fills internally; they do not move broker funds through the dashboard. Confirm Dhan positions and fills before switching modes, and keep the dashboard authentication token enabled before exposing the API.
+
+The current dashboard uses the `default` owner key for one account. Portfolio records already retain an owner key for future authenticated multi-user support. Portfolio selection is currently held in application memory and must be reselected after an application restart if more than one portfolio of a type exists.
+
+### Portfolio API
+
+Authenticated dashboard routes are available under `/api/v1/portfolios`:
+
+- `GET /api/v1/portfolios` and `GET /{id}/summary` — list portfolios and view equity, P&L, exposure, buying power, and risk cap.
+- `POST /api/v1/portfolios` and `POST /{id}/select` — create and select a portfolio.
+- `POST /{id}/deposit` and `POST /{id}/withdraw` — append audited cash movements.
+- `PUT /{id}/risk-limit` — set the optional maximum open-risk cap.
+- `GET /{id}/ledger`, `/positions`, and `/orders` — inspect portfolio-scoped history.
+
+On existing PostgreSQL volumes, startup applies the additive portfolio schema bootstrap automatically when `AutoMigrateDatabase` is enabled. Back up production data before deployment and verify `/health` after the service restarts.
+
+---
+
+## 6. Emergency Controls & Commands
 
 ### Telegram Commands (Owner Chat Only)
 > On every service startup, AgentMark automatically sends a **full dependency health notification** to your Telegram chat with one-tap **`Refresh Health`** and **`Status`** buttons, and registers `/health`, `/status`, and `/kill` in Telegram's command menu.
@@ -132,7 +167,7 @@ AI Context (Score: 8/10):
 
 ---
 
-## 6. Automatic Safety Limits & Circuit Breakers
+## 7. Automatic Safety Limits & Circuit Breakers
 
 | Guardrail | Default Value | Trigger & Effect | How to Reset / Recover |
 | :--- | :--- | :--- | :--- |
@@ -143,11 +178,13 @@ AI Context (Score: 8/10):
 | **Consecutive Losses** | `2 / day` | Halts new signals for the rest of the session after 2 back-to-back losing trades. | Resets automatically next trading day. |
 | **Daily Drawdown Breaker** | `4.0%` of capital | Auto-triggers `/kill` halt if daily P&L hits `-4%` (e.g., `-₹8,000` on `₹2,00,000` capital). | Investigate first; resumes next day only after explicit `POST /resume`. |
 | **Max Open Positions** | `1` | Blocks overlapping trades beyond the configured cap. | Wait until current position closes. |
+| **Portfolio Buying Power** | Portfolio cash/equity | Blocks a trade when the selected portfolio cannot fund its required risk/exposure. | Deposit available virtual cash or close/reduce exposure. |
+| **Portfolio Risk Cap** | Disabled (`0`) | When configured, blocks new risk above the portfolio-specific cap. | Lower open risk, raise the cap deliberately, or wait for positions to close. |
 | **Intraday Cutoff** | `15:15 IST` | Closes all open positions before market close. | Automatic every trading day. |
 
 ---
 
-## 7. Strike Selection Regimes & Modes
+## 8. Strike Selection Regimes & Modes
 
 ### How the Agent Picks the Option Strike
 Evaluated automatically in strict priority order:
@@ -171,7 +208,7 @@ Strikes with `OI < 50,000`, missing Greeks, or bid-ask spread `> 0.5%` are autom
 
 ---
 
-## 8. Running the Backtest Tool
+## 9. Running the Backtest Tool
 
 Use the backtest CLI to test strategy behavior over historical data before going live:
 
