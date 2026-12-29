@@ -175,7 +175,15 @@ public sealed class PostgresStrategySignalLogRepository : IStrategySignalLogRepo
             Vix5DaySlope = r.Vix5DaySlope,
             PassedFilters = r.PassedFilters,
             OutcomeReason = r.OutcomeReason,
-            RecordedAtUtc = r.RecordedAtUtc
+            RecordedAtUtc = r.RecordedAtUtc,
+            GateStage = r.GateStage,
+            ExecutionMode = r.ExecutionMode,
+            SessionVwap = r.SessionVwap,
+            Ema20 = r.Ema20,
+            SqueezeBarsCount = r.SqueezeBarsCount,
+            CandleClosePosition = r.CandleClosePosition,
+            Atr5m = r.Atr5m,
+            ProposalId = r.ProposalId
         });
         await db.SaveChangesAsync(ct);
     }
@@ -185,12 +193,14 @@ public sealed class PostgresStrategySignalLogRepository : IStrategySignalLogRepo
         await using var db = await _factory.CreateDbContextAsync(ct);
         var items = await db.StrategySignalLogs.AsNoTracking()
             .OrderByDescending(x => x.RecordedAtUtc)
-            .Take(Math.Clamp(limit, 1, 500))
+            .Take(Math.Clamp(limit, 1, 5000))
             .ToListAsync(ct);
         return items.Select(e => new StrategySignalLogRecord(
             e.LogId, e.SignalId, e.StrategyName, e.Underlying, e.Direction,
             e.FuturesPrice, e.Rvol, e.Vix, e.Vix5DaySlope, e.PassedFilters,
-            e.OutcomeReason, e.RecordedAtUtc)).ToList();
+            e.OutcomeReason, e.RecordedAtUtc, e.GateStage, e.ExecutionMode,
+            e.SessionVwap, e.Ema20, e.SqueezeBarsCount, e.CandleClosePosition,
+            e.Atr5m, e.ProposalId)).ToList();
     }
 }
 
@@ -236,6 +246,11 @@ public sealed class PostgresPositionRepository : IPositionRepository
         existing.ExitPrice = p.ExitPrice;
         existing.ExitReason = p.ExitReason;
         existing.ClosedAtUtc = p.ClosedAtUtc;
+        existing.StrategyName = p.StrategyName;
+        existing.ExecutionMode = p.ExecutionMode;
+        existing.MaxFavorableExcursionPct = p.MaxFavorableExcursionPct;
+        existing.MaxAdverseExcursionPct = p.MaxAdverseExcursionPct;
+        existing.MaxRiskInr = p.MaxRiskInr;
 
         await db.SaveChangesAsync(ct);
     }
@@ -252,7 +267,7 @@ public sealed class PostgresPositionRepository : IPositionRepository
         await using var db = await _factory.CreateDbContextAsync(ct);
         var items = await db.Positions.AsNoTracking()
             .OrderByDescending(x => x.OpenedAtUtc)
-            .Take(Math.Clamp(limit, 1, 500))
+            .Take(Math.Clamp(limit, 1, 5000))
             .ToListAsync(ct);
         return items.Select(ToDomain).ToList();
     }
@@ -270,5 +285,6 @@ public sealed class PostgresPositionRepository : IPositionRepository
         e.LotSize, e.StructuralSlFutures, e.SessionVwapAtEntry, e.HardSlPrice, e.Target1Price,
         e.HardSlPct, e.TimeStopMinutes, e.TimeStopTargetPct, e.OpenedAtUtc, e.BrokerHardSlOrderId,
         e.IsTarget1Hit, e.IsBreakevenMoved, e.IsClosed, e.RealizedPnlInr, e.ExitPrice,
-        e.ExitReason, e.ClosedAtUtc);
+        e.ExitReason, e.ClosedAtUtc, e.StrategyName, e.ExecutionMode,
+        e.MaxFavorableExcursionPct, e.MaxAdverseExcursionPct, e.MaxRiskInr);
 }

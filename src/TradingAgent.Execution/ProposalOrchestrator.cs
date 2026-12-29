@@ -90,13 +90,13 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var (halted, haltReason) = await _redis.GetSystemHaltedAsync(ct);
         if (halted)
         {
-            await LogAndNotifySkippedAsync(signal, $"System halted: {haltReason}", ct);
+            await LogAndNotifySkippedAsync(signal, "SYSTEM_HALT", $"System halted: {haltReason}", ct);
             return;
         }
 
         if (await _redis.IsInCooldownAsync(signal.Underlying, ct))
         {
-            await LogAndNotifySkippedAsync(signal, "Symbol in cooldown", ct);
+            await LogAndNotifySkippedAsync(signal, "COOLDOWN", "Symbol in cooldown", ct);
             return;
         }
 
@@ -110,7 +110,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
 
         if (expiries.Count == 0)
         {
-            await LogAndNotifySkippedAsync(signal, "No upcoming option expiries found", ct);
+            await LogAndNotifySkippedAsync(signal, "EXPIRY", "No upcoming option expiries found", ct);
             return;
         }
 
@@ -124,11 +124,9 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var contract = _strikeSelector.SelectContract(signal, currentChain, nextChain, todayIst);
         if (contract is null)
         {
-            await LogAndNotifySkippedAsync(signal, "No contract passed DynamicStrikeSelector gates", ct);
+            await LogAndNotifySkippedAsync(signal, "STRIKE_SELECTOR", "No contract passed DynamicStrikeSelector gates", ct);
             return;
         }
-
-        await LogSignalOutcomeAsync(signal, true, $"Selected {contract.TradingSymbol} ({contract.Regime})", ct);
 
         // Invoke Semantic Kernel AI enrichment ONLY after deterministic signal & strike selection.
         var aiResult = await _aiAgent.EnrichAsync(signal, contract, ct);
@@ -160,6 +158,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             nowUtc.AddSeconds(_tradingOptions.ProposalTtlSeconds));
 
         await _proposalRepo.CreateAsync(proposal, ct);
+        await LogSignalOutcomeAsync(signal, true, "PASSED", $"Selected {contract.TradingSymbol} ({contract.Regime})", proposal.ProposalId, ct);
 
         // Subscribe live feed to selected option contract for slippage checks & position monitoring.
         await _subscriptionManager.SubscribeAsync([(DhanExchangeSegment.NseFno, contract.SecurityId)], requestCode: 21, ct);
@@ -306,6 +305,10 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
 
             await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Filled, $"Filled @ ₹{fillPrice:0.00} ({orderResult.BrokerOrderId})", _clock.UtcNow, ct: ct);
 
+            var execMode = _executionAdapter.Mode.ToString().ToUpperInvariant();
+            var scaledMaxRisk = proposal.Lots > 0
+                ? Math.Round(proposal.MaxRiskInr * requestedLots / proposal.Lots, 2)
+                : _sizingService.CalculateMaxRiskInr(fillPrice, proposal.Contract.HardSlPct, requestedLots, proposal.Contract.LotSize);
             var futuresSecurityId = _scripMaster.GetCurrentMonthFuture(proposal.Underlying, IstTime.TodayIst(_clock.UtcNow))?.SecurityId ?? string.Empty;
             var position = new PositionState(
                 Guid.NewGuid(),
@@ -330,7 +333,10 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
                 null,
                 false,
                 false,
-                false);
+                false,
+                StrategyName: "VSqueezeOptionStrategy",
+                ExecutionMode: execMode,
+                MaxRiskInr: scaledMaxRisk);
 
             await _positionMonitor.RegisterPositionAsync(position, ct);
 
@@ -348,18 +354,18 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         }
     }
 
-    private async Task LogAndNotifySkippedAsync(SignalEvent signal, string reason, CancellationToken ct)
+    private async Task LogAndNotifySkippedAsync(SignalEvent signal, string gateStage, string reason, CancellationToken ct)
     {
-        await LogSignalOutcomeAsync(signal, false, reason, ct);
+        await LogSignalOutcomeAsync(signal, false, gateStage, reason, null, ct);
         if (_tradingOptions.NotifyTelegramOnAllSignals)
         {
             await _telegram.SendAlertAsync(
-                $"ℹ️ Signal Skipped ({signal.Underlying} {signal.Direction}): {reason}",
+                $"ℹ️ Signal Skipped ({signal.Underlying} {signal.Direction} @ {gateStage}): {reason}",
                 ct);
         }
     }
 
-    private Task LogSignalOutcomeAsync(SignalEvent signal, bool passed, string reason, CancellationToken ct) =>
+    private Task LogSignalOutcomeAsync(SignalEvent signal, bool passed, string gateStage, string reason, Guid? proposalId, CancellationToken ct) =>
         _signalLogRepo.AddAsync(new StrategySignalLogRecord(
             Guid.NewGuid(),
             signal.SignalId,
@@ -372,5 +378,13 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             signal.Vix5DaySlope,
             passed,
             reason,
-            _clock.UtcNow), ct);
+            _clock.UtcNow,
+            gateStage,
+            _tradingOptions.ExecutionMode.ToString().ToUpperInvariant(),
+            signal.SessionVwap,
+            signal.Ema20,
+            signal.SqueezeBarsCount,
+            signal.CandleClosePosition,
+            signal.Atr5m,
+            proposalId), ct);
 }

@@ -158,7 +158,12 @@ public sealed record PositionState(
     decimal RealizedPnlInr = 0m,
     decimal? ExitPrice = null,
     ExitReason ExitReason = ExitReason.None,
-    DateTime? ClosedAtUtc = null);
+    DateTime? ClosedAtUtc = null,
+    string StrategyName = "VSqueezeOptionStrategy",
+    string ExecutionMode = "PAPER",
+    decimal MaxFavorableExcursionPct = 0m,
+    decimal MaxAdverseExcursionPct = 0m,
+    decimal MaxRiskInr = 0m);
 
 public sealed record RiskGateResult(
     bool Allowed,
@@ -207,7 +212,19 @@ public sealed record StrategySignalLogRecord(
     decimal Vix5DaySlope,
     bool PassedFilters,
     string OutcomeReason,
-    DateTime RecordedAtUtc);
+    DateTime RecordedAtUtc,
+    string GateStage = "SIGNAL",
+    string ExecutionMode = "PAPER",
+    decimal SessionVwap = 0m,
+    decimal Ema20 = 0m,
+    int SqueezeBarsCount = 0,
+    decimal CandleClosePosition = 0m,
+    decimal Atr5m = 0m,
+    Guid? ProposalId = null);
+
+public sealed record StrategyEvaluationResult(
+    SignalEvent? Signal,
+    StrategySignalLogRecord? AuditLog);
 
 public sealed record SystemStatusSnapshot(
     ExecutionMode ExecutionMode,

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using TradingAgent.Analytics;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
@@ -401,6 +402,8 @@ public static class DashboardEndpoints
         read.MapGet("/signals", async (
             int? limit,
             bool? passed,
+            string? gate,
+            string? strategy,
             IStrategySignalLogRepository signalRepo,
             IClock clock,
             CancellationToken ct) =>
@@ -410,28 +413,45 @@ public static class DashboardEndpoints
             string? dbError = null;
             try
             {
-                signals = await signalRepo.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 500), ct);
+                signals = await signalRepo.GetRecentAsync(Math.Clamp(limit ?? 200, 1, 2000), ct);
             }
             catch (Exception ex)
             {
                 dbError = Truncate(ex.Message);
             }
 
-            var total = signals.Count;
-            var passedCount = signals.Count(s => s.PassedFilters);
+            IEnumerable<StrategySignalLogRecord> scoped = signals;
+            if (!string.IsNullOrWhiteSpace(strategy) && !strategy.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                scoped = scoped.Where(s => s.StrategyName.Equals(strategy, StringComparison.OrdinalIgnoreCase));
+            }
+            var scopedList = scoped.ToList();
+
+            var total = scopedList.Count;
+            var passedCount = scopedList.Count(s => s.PassedFilters);
             var blockedCount = total - passedCount;
-            var avgRvol = total > 0 ? Math.Round(signals.Average(s => s.Rvol), 2) : 0m;
-            var topReasons = signals
+            var avgRvol = total > 0 ? Math.Round(scopedList.Average(s => s.Rvol), 2) : 0m;
+            var topReasons = scopedList
                 .GroupBy(s => string.IsNullOrWhiteSpace(s.OutcomeReason) ? (s.PassedFilters ? "Passed" : "Filtered") : s.OutcomeReason)
                 .OrderByDescending(g => g.Count())
                 .Take(8)
                 .Select(g => new { reason = g.Key, count = g.Count(), passed = g.Any(x => x.PassedFilters) })
                 .ToList();
+            var gateBreakdown = scopedList
+                .GroupBy(s => string.IsNullOrWhiteSpace(s.GateStage) ? (s.PassedFilters ? "PASSED" : "BLOCKED") : s.GateStage.ToUpperInvariant())
+                .OrderByDescending(g => g.Count())
+                .Select(g => new { gate = g.Key, count = g.Count(), passed = g.Any(x => x.PassedFilters) })
+                .ToList();
+            var strategies = signals.Select(s => s.StrategyName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
 
-            IEnumerable<StrategySignalLogRecord> filtered = signals;
+            IEnumerable<StrategySignalLogRecord> filtered = scopedList;
             if (passed.HasValue)
             {
                 filtered = filtered.Where(s => s.PassedFilters == passed.Value);
+            }
+            if (!string.IsNullOrWhiteSpace(gate) && !gate.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                filtered = filtered.Where(s => s.GateStage.Equals(gate, StringComparison.OrdinalIgnoreCase));
             }
 
             return Results.Ok(new
@@ -449,6 +469,14 @@ public static class DashboardEndpoints
                     s.Vix5DaySlope,
                     s.PassedFilters,
                     s.OutcomeReason,
+                    s.GateStage,
+                    s.ExecutionMode,
+                    s.SessionVwap,
+                    s.Ema20,
+                    s.SqueezeBarsCount,
+                    s.CandleClosePosition,
+                    s.Atr5m,
+                    s.ProposalId,
                     s.RecordedAtUtc
                 }).ToList(),
                 summary = new
@@ -458,10 +486,92 @@ public static class DashboardEndpoints
                     blockedCount,
                     passRatePct = total > 0 ? Math.Round(passedCount * 100m / total, 1) : 0m,
                     avgRvol,
-                    topReasons
+                    topReasons,
+                    gateBreakdown,
+                    strategies
                 },
                 dbError,
                 generatedAtUtc = nowUtc
+            });
+        });
+
+        read.MapGet("/performance", async (
+            int? limit,
+            string? strategy,
+            string? mode,
+            IPositionRepository positionRepo,
+            ITradeProposalRepository proposalRepo,
+            IStrategySignalLogRepository signalRepo,
+            IPositionMonitor monitor,
+            IRedisStateService redis,
+            IOptions<RiskOptions> riskOpt,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var nowUtc = clock.UtcNow;
+            var cap = Math.Clamp(limit ?? 1000, 1, 5000);
+            IReadOnlyList<PositionState> positions = [];
+            IReadOnlyList<TradeProposal> proposals = [];
+            IReadOnlyList<StrategySignalLogRecord> signals = [];
+            string? dbError = null;
+
+            try
+            {
+                positions = await positionRepo.GetRecentAsync(cap, ct);
+                proposals = await proposalRepo.GetRecentAsync(Math.Min(cap, 2000), ct);
+                signals = await signalRepo.GetRecentAsync(cap, ct);
+            }
+            catch (Exception ex)
+            {
+                dbError = Truncate(ex.Message);
+            }
+
+            // Merge live in-memory open position MTM / MFE / MAE snapshots
+            var posById = positions.ToDictionary(p => p.PositionId);
+            foreach (var live in monitor.OpenPositions)
+            {
+                posById[live.PositionId] = live;
+            }
+            var mergedPositions = posById.Values.ToList();
+
+            var liveLtps = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            foreach (var open in mergedPositions.Where(p => !p.IsClosed))
+            {
+                try
+                {
+                    var ltp = await redis.GetLtpAsync(open.OptionSecurityId, ct);
+                    if (ltp.HasValue && ltp.Value > 0m)
+                    {
+                        liveLtps[open.OptionSecurityId] = ltp.Value;
+                    }
+                }
+                catch
+                {
+                    // Ignore Redis read failures for LTP enrichment
+                }
+            }
+
+            var report = PerformanceEvaluator.Evaluate(
+                mergedPositions,
+                proposals,
+                signals,
+                liveLtps,
+                riskOpt.Value.CapitalInr,
+                riskOpt.Value.BacktestCostPerLotRoundTripInr,
+                nowUtc,
+                strategy,
+                mode);
+
+            return Results.Ok(new
+            {
+                report.Overall,
+                report.ByStrategy,
+                report.Trades,
+                report.AvailableStrategies,
+                costPerLotRoundTripInr = riskOpt.Value.BacktestCostPerLotRoundTripInr,
+                capitalInr = riskOpt.Value.CapitalInr,
+                dbError,
+                report.GeneratedAtUtc
             });
         });
 

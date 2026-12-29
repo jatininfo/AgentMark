@@ -37,41 +37,82 @@ public sealed class VSqueezeOptionStrategy : IStrategy
         _underlyingResolver = underlyingResolver ?? (_ => "NIFTY");
     }
 
-    public SignalEvent? EvaluateCandleClose(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap)
+    public SignalEvent? EvaluateCandleClose(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap) =>
+        EvaluateWithDiagnostics(closedCandle, candleHistory, sessionVwap).Signal;
+
+    public StrategyEvaluationResult EvaluateWithDiagnostics(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap)
     {
         if (closedCandle.Timeframe != CandleTimeframe.FiveMinutes || !closedCandle.IsClosed)
         {
-            return null;
+            return new StrategyEvaluationResult(null, null);
         }
 
+        var evaluatedAtUtc = closedCandle.OpenTimeUtc.AddMinutes(5);
+        var underlying = _underlyingResolver(closedCandle.SecurityId);
+        var currentVix = _vixProvider.CurrentVix;
+        var vixSlope5d = _vixProvider.Vix5DaySlope;
+
+        StrategySignalLogRecord BuildLog(
+            Guid signalId,
+            TradeDirection dir,
+            bool passed,
+            string gateStage,
+            string reason,
+            decimal rvol = 0m,
+            decimal ema20 = 0m,
+            int squeezeCount = 0,
+            decimal closeRatio = 0m,
+            decimal atr5m = 0m) => new(
+                Guid.NewGuid(),
+                signalId,
+                Name,
+                underlying,
+                dir,
+                closedCandle.Close,
+                Math.Round(rvol, 2),
+                currentVix,
+                vixSlope5d,
+                passed,
+                reason,
+                evaluatedAtUtc,
+                gateStage,
+                SessionVwap: Math.Round(sessionVwap, 2),
+                Ema20: Math.Round(ema20, 2),
+                SqueezeBarsCount: squeezeCount,
+                CandleClosePosition: Math.Round(closeRatio, 3),
+                Atr5m: Math.Round(atr5m, 2));
+
         // Gate 1: Active IST entry window.
-        if (!_windowFilter.IsEntryAllowed(closedCandle.OpenTimeUtc.AddMinutes(5), out var windowReason))
+        if (!_windowFilter.IsEntryAllowed(evaluatedAtUtc, out var windowReason))
         {
             _logger.LogDebug("Signal rejected: {Reason}", windowReason);
-            return null;
+            return new StrategyEvaluationResult(null, BuildLog(Guid.NewGuid(), TradeDirection.LongCE, false, "WINDOW", windowReason));
         }
 
         // Gate 2: Static low VIX block if explicitly enabled.
-        var currentVix = _vixProvider.CurrentVix;
-        var vixSlope5d = _vixProvider.Vix5DaySlope;
         if (currentVix < _options.LowVixThreshold && _options.BlockTradesBelowLowVix)
         {
-            _logger.LogInformation("Signal blocked by low VIX={Vix} (< {Threshold})", currentVix, _options.LowVixThreshold);
-            return null;
+            var reason = $"Blocked by low VIX={currentVix:0.00} (< {_options.LowVixThreshold:0.00})";
+            _logger.LogInformation("Signal {Reason}", reason);
+            return new StrategyEvaluationResult(null, BuildLog(Guid.NewGuid(), TradeDirection.LongCE, false, "VIX", reason));
         }
 
         // Need enough warm-up bars for BB(20), KC(20), Volume SMA(20).
         var minBars = Math.Max(_options.BollingerPeriod, Math.Max(_options.KeltnerPeriod, _options.VolumeSmaPeriod)) + _options.SqueezeLookbackBars;
         if (candleHistory.Count < minBars)
         {
-            _logger.LogDebug("Insufficient warm-up bars ({Count}/{Required}) for {SecId}", candleHistory.Count, minBars, closedCandle.SecurityId);
-            return null;
+            var reason = $"Insufficient warm-up bars ({candleHistory.Count}/{minBars})";
+            _logger.LogDebug("{Reason} for {SecId}", reason, closedCandle.SecurityId);
+            return new StrategyEvaluationResult(null, BuildLog(Guid.NewGuid(), TradeDirection.LongCE, false, "WARMUP", reason));
         }
 
         var idx = candleHistory.Count - 1;
         var bar = candleHistory[idx];
         var range = bar.High - bar.Low;
-        if (range <= 0m) return null;
+        if (range <= 0m)
+        {
+            return new StrategyEvaluationResult(null, BuildLog(Guid.NewGuid(), TradeDirection.LongCE, false, "RANGE", "Zero candle range (doji/flat bar)"));
+        }
 
         var indicators = IndicatorCalculator.Compute(
             candleHistory,
@@ -92,23 +133,49 @@ public sealed class VSqueezeOptionStrategy : IStrategy
             _options.MinConsecutiveSqueezeBars,
             _options.SqueezeLookbackBars);
 
-        if (!hasSqueeze) return null;
-
         var ema20Val = indicators.Ema20[idx].Ema;
         var ema9Val = indicators.Ema9[idx].Ema;
         var atr5Val = indicators.Atr5[idx].Atr;
-        if (!ema20Val.HasValue || !ema9Val.HasValue || !atr5Val.HasValue) return null;
+        var ema20Dec = ema20Val.HasValue ? (decimal)ema20Val.Value : 0m;
+        var atr5Dec = atr5Val.HasValue ? (decimal)atr5Val.Value : 0m;
+        var rvol = IndicatorCalculator.ComputeRvol(candleHistory, idx, _options.VolumeSmaPeriod);
+        var closeRatio = (bar.Close - bar.Low) / range;
+
+        if (!hasSqueeze)
+        {
+            return new StrategyEvaluationResult(null, BuildLog(
+                Guid.NewGuid(),
+                bar.Close >= sessionVwap ? TradeDirection.LongCE : TradeDirection.ShortPE,
+                false,
+                "SQUEEZE",
+                $"No TTM squeeze (bars={squeezeCount}/{_options.MinConsecutiveSqueezeBars} in last {_options.SqueezeLookbackBars})",
+                rvol, ema20Dec, squeezeCount, closeRatio, atr5Dec));
+        }
+
+        if (!ema20Val.HasValue || !ema9Val.HasValue || !atr5Val.HasValue)
+        {
+            return new StrategyEvaluationResult(null, BuildLog(
+                Guid.NewGuid(), TradeDirection.LongCE, false, "WARMUP", "EMA/ATR indicators still warming up",
+                rvol, ema20Dec, squeezeCount, closeRatio, atr5Dec));
+        }
 
         var ema20 = (decimal)ema20Val.Value;
         var ema9 = (decimal)ema9Val.Value;
         var atr5m = (decimal)atr5Val.Value;
 
         // Gate 4: RVOL surge.
-        var rvol = IndicatorCalculator.ComputeRvol(candleHistory, idx, _options.VolumeSmaPeriod);
-        if (rvol < _options.MinRvol) return null;
+        if (rvol < _options.MinRvol)
+        {
+            return new StrategyEvaluationResult(null, BuildLog(
+                Guid.NewGuid(),
+                bar.Close >= sessionVwap ? TradeDirection.LongCE : TradeDirection.ShortPE,
+                false,
+                "RVOL",
+                $"RVOL {rvol:0.00}x below min {_options.MinRvol:0.00}x",
+                rvol, ema20, squeezeCount, closeRatio, atr5m));
+        }
 
         // Gate 5: Directional breakout + candle close quality.
-        var closeRatio = (bar.Close - bar.Low) / range;
         TradeDirection? direction = null;
         decimal squeezeBoundary = 0m;
         decimal structuralSl = 0m;
@@ -142,10 +209,19 @@ public sealed class VSqueezeOptionStrategy : IStrategy
                 : baseSl;
         }
 
-        if (!direction.HasValue) return null;
+        if (!direction.HasValue)
+        {
+            var reason = $"Breakout/close quality failed (Close={bar.Close:0.0}, VWAP={sessionVwap:0.0}, EMA20={ema20:0.0}, Sqz=[{squeezeLow:0.0}..{squeezeHigh:0.0}], ClosePos={closeRatio:0.00})";
+            return new StrategyEvaluationResult(null, BuildLog(
+                Guid.NewGuid(),
+                bar.Close >= sessionVwap ? TradeDirection.LongCE : TradeDirection.ShortPE,
+                false,
+                "BREAKOUT",
+                reason,
+                rvol, ema20, squeezeCount, closeRatio, atr5m));
+        }
 
         // Gate 6: DhanHQ Option Chain 15-min OI unwinding catalyst.
-        var underlying = _underlyingResolver(bar.SecurityId);
         var oiEval = _oiStore.EvaluateOiUnwinding(
             underlying,
             bar.Close,
@@ -156,7 +232,13 @@ public sealed class VSqueezeOptionStrategy : IStrategy
         if (!oiEval.IsCatalystPresent)
         {
             _logger.LogInformation("V-Squeeze breakout filtered out by OI gate for {Underlying}: {Reason}", underlying, oiEval.Reason);
-            return null;
+            return new StrategyEvaluationResult(null, BuildLog(
+                Guid.NewGuid(),
+                direction.Value,
+                false,
+                "OI",
+                $"OI gate: {oiEval.Reason}",
+                rvol, ema20, squeezeCount, closeRatio, atr5m));
         }
 
         var signal = new SignalEvent(
@@ -178,12 +260,18 @@ public sealed class VSqueezeOptionStrategy : IStrategy
             currentVix,
             vixSlope5d,
             oiEval.Reason,
-            bar.OpenTimeUtc.AddMinutes(5));
+            evaluatedAtUtc);
 
         _logger.LogInformation(
             "Signal emitted: {Direction} {Underlying} @ {Price} | SqueezeBars={Bars} | RVOL={Rvol} | CloseRatio={Ratio} | OI={OiReason}",
             signal.Direction, signal.Underlying, signal.FuturesPrice, signal.SqueezeBarsCount, signal.Rvol, signal.CandleClosePosition, signal.OiCatalystReason);
 
-        return signal;
+        return new StrategyEvaluationResult(signal, BuildLog(
+            signal.SignalId,
+            signal.Direction,
+            true,
+            "PASSED",
+            $"All 6 gates passed | OI: {oiEval.Reason}",
+            rvol, ema20, squeezeCount, closeRatio, atr5m));
     }
 }

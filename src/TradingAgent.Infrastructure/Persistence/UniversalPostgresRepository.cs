@@ -129,6 +129,24 @@ public static class UniversalSchemaBootstrapper
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         const string sql = """
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "GateStage" varchar(32) NOT NULL DEFAULT 'SIGNAL';
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "ExecutionMode" varchar(16) NOT NULL DEFAULT 'PAPER';
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "SessionVwap" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "Ema20" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "SqueezeBarsCount" integer NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "CandleClosePosition" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "Atr5m" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "ProposalId" uuid NULL;
+            CREATE INDEX IF NOT EXISTS "IX_strategy_signal_logs_StrategyName_RecordedAtUtc" ON strategy_signal_logs ("StrategyName", "RecordedAtUtc");
+            CREATE INDEX IF NOT EXISTS "IX_strategy_signal_logs_GateStage" ON strategy_signal_logs ("GateStage");
+
+            ALTER TABLE IF EXISTS positions ADD COLUMN IF NOT EXISTS "StrategyName" varchar(64) NOT NULL DEFAULT 'VSqueezeOptionStrategy';
+            ALTER TABLE IF EXISTS positions ADD COLUMN IF NOT EXISTS "ExecutionMode" varchar(16) NOT NULL DEFAULT 'PAPER';
+            ALTER TABLE IF EXISTS positions ADD COLUMN IF NOT EXISTS "MaxFavorableExcursionPct" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS positions ADD COLUMN IF NOT EXISTS "MaxAdverseExcursionPct" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS positions ADD COLUMN IF NOT EXISTS "MaxRiskInr" numeric NOT NULL DEFAULT 0;
+            CREATE INDEX IF NOT EXISTS "IX_positions_StrategyName" ON positions ("StrategyName");
+
             CREATE TABLE IF NOT EXISTS ume_scanner_runs (
                 run_id uuid PRIMARY KEY,
                 scanner_id varchar(64) NOT NULL,

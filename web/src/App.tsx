@@ -33,6 +33,7 @@ import type {
   OptionChainResponse,
   OrdersResponse,
   OverviewResponse,
+  PerformanceResponse,
   PositionsResponse,
   ProposalsResponse,
   SignalsResponse,
@@ -55,6 +56,7 @@ import type {
 import { OverviewPage } from './pages/OverviewPage';
 import { ProposalsPage } from './pages/ProposalsPage';
 import { PositionsPage } from './pages/PositionsPage';
+import { PerformancePage } from './pages/PerformancePage';
 import { MarketDataPage } from './pages/MarketDataPage';
 import { OrdersSignalsPage } from './pages/OrdersSignalsPage';
 import { HealthConfigPage } from './pages/HealthConfigPage';
@@ -68,6 +70,7 @@ type TabId =
   | 'overview'
   | 'proposals'
   | 'positions'
+  | 'performance'
   | 'market'
   | 'orders'
   | 'health'
@@ -81,6 +84,7 @@ const TRADING_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = 
   { id: 'overview', label: 'Live Desk', icon: <LayoutDashboard size={16} /> },
   { id: 'proposals', label: 'Proposals (HITL)', icon: <ClipboardCheck size={16} /> },
   { id: 'positions', label: 'Positions & P&L', icon: <TrendingUp size={16} /> },
+  { id: 'performance', label: 'Performance', icon: <Trophy size={16} /> },
   { id: 'market', label: 'Charts & Options', icon: <CandlestickChart size={16} /> },
   { id: 'orders', label: 'Orders & Signals', icon: <Receipt size={16} /> },
   { id: 'health', label: 'Health & Config', icon: <HeartPulse size={16} /> },
@@ -98,8 +102,9 @@ const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   overview: { title: 'Live Trading Command Center', subtitle: 'Real-time execution pipeline, P&L gauges, VIX regime & session clock' },
   proposals: { title: 'HITL Trade Proposals', subtitle: 'Approve Full, Half (50%), or Reject proposals synced with Telegram' },
   positions: { title: 'Positions & P&L Analytics', subtitle: 'Live MTM price ladders, adaptive time-stops, equity curve & trade stats' },
+  performance: { title: 'Strategy & Trade Performance Evaluation', subtitle: 'Recorded signal gate funnel, net P&L, R-multiples, MFE/MAE, drawdown & expectancy' },
   market: { title: 'Futures Chart & Option Chain', subtitle: 'Candlesticks with VWAP/EMA/BB/KC overlays, RVOL meter & OI analytics' },
-  orders: { title: 'Orders & Strategy Signals', subtitle: 'Broker order book, PostgreSQL audit log & V-Squeeze filter analytics' },
+  orders: { title: 'Orders & Strategy Signals', subtitle: 'Broker order book, PostgreSQL audit log & full signal gate audit trail' },
   health: { title: 'System Health & Configuration', subtitle: 'All 8 dependency checks, probe latencies, funds & masked runtime config' },
   'ume-market': { title: 'Market Hub, Breadth, Volume Profile & SMC', subtitle: 'NSE trading calendar, DMA participation, POC/VAH/VAL, SMC outputs & OI movers' },
   'ume-scanners': { title: 'Universal Market Scanners (12)', subtitle: 'Independent, versioned scanners with freshness gating & Central Risk Engine (recommendations only)' },
@@ -118,6 +123,8 @@ export function App() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<TabId>('overview');
   const [timeframe, setTimeframe] = useState<string>('5m');
+  const [perfStrategy, setPerfStrategy] = useState<string>('all');
+  const [perfMode, setPerfMode] = useState<string>('all');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [sseState, setSseState] = useState<'connecting' | 'live' | 'fallback'>('connecting');
@@ -208,9 +215,19 @@ export function App() {
 
   const signalsQuery = useQuery({
     queryKey: ['signals'],
-    queryFn: () => api.get<SignalsResponse>('/api/v1/signals?limit=100'),
+    queryFn: () => api.get<SignalsResponse>('/api/v1/signals?limit=250'),
     enabled: canRead && tab === 'orders',
     refetchInterval: 10_000,
+  });
+
+  const performanceQuery = useQuery({
+    queryKey: ['performance', perfStrategy, perfMode],
+    queryFn: () => {
+      const qs = new URLSearchParams({ limit: '1000', strategy: perfStrategy, mode: perfMode });
+      return api.get<PerformanceResponse>(`/api/v1/performance?${qs.toString()}`);
+    },
+    enabled: canRead && tab === 'performance',
+    refetchInterval: 15_000,
   });
 
   const fundsQuery = useQuery({
@@ -787,6 +804,17 @@ export function App() {
 
           {tab === 'positions' && (
             <PositionsPage data={positionsQuery.data} nowMs={nowMs} busyAction={busyAction} onSquareOff={() => setConfirmModal('squareoff')} />
+          )}
+
+          {tab === 'performance' && (
+            <PerformancePage
+              data={performanceQuery.data}
+              nowMs={nowMs}
+              strategyFilter={perfStrategy}
+              modeFilter={perfMode}
+              onStrategyFilterChange={setPerfStrategy}
+              onModeFilterChange={setPerfMode}
+            />
           )}
 
           {tab === 'market' && (

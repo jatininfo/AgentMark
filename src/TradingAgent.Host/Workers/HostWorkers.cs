@@ -17,6 +17,8 @@ public sealed class StrategyExecutionWorker : BackgroundService
     private readonly IStrategy _strategy;
     private readonly IProposalOrchestrator _orchestrator;
     private readonly IPositionMonitor _positionMonitor;
+    private readonly IStrategySignalLogRepository _signalLogRepo;
+    private readonly TradingOptions _tradingOptions;
     private readonly ILogger<StrategyExecutionWorker> _logger;
 
     public StrategyExecutionWorker(
@@ -24,12 +26,16 @@ public sealed class StrategyExecutionWorker : BackgroundService
         IStrategy strategy,
         IProposalOrchestrator orchestrator,
         IPositionMonitor positionMonitor,
+        IStrategySignalLogRepository signalLogRepo,
+        IOptions<TradingOptions> tradingOptions,
         ILogger<StrategyExecutionWorker> logger)
     {
         _candleFeed = candleFeed;
         _strategy = strategy;
         _orchestrator = orchestrator;
         _positionMonitor = positionMonitor;
+        _signalLogRepo = signalLogRepo;
+        _tradingOptions = tradingOptions.Value;
         _logger = logger;
     }
 
@@ -48,10 +54,16 @@ public sealed class StrategyExecutionWorker : BackgroundService
                 await _positionMonitor.OnFuturesCandleCloseAsync(candle, ema9, stoppingToken);
 
                 var vwap = _candleFeed.GetSessionVwap(candle.SecurityId);
-                var signal = _strategy.EvaluateCandleClose(candle, history, vwap);
-                if (signal is not null)
+                var eval = _strategy.EvaluateWithDiagnostics(candle, history, vwap);
+                if (eval.Signal is not null)
                 {
-                    await _orchestrator.HandleSignalAsync(signal, stoppingToken);
+                    // ProposalOrchestrator persists the final outcome (PASSED with ProposalId or downstream skip reason).
+                    await _orchestrator.HandleSignalAsync(eval.Signal, stoppingToken);
+                }
+                else if (eval.AuditLog is not null)
+                {
+                    var mode = _tradingOptions.ExecutionMode.ToString().ToUpperInvariant();
+                    await _signalLogRepo.AddAsync(eval.AuditLog with { ExecutionMode = mode }, stoppingToken);
                 }
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)

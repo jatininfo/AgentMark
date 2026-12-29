@@ -84,6 +84,8 @@ public interface IStrategy
 {
     string Name { get; }
     SignalEvent? EvaluateCandleClose(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap);
+    StrategyEvaluationResult EvaluateWithDiagnostics(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap) =>
+        new(EvaluateCandleClose(closedCandle, candleHistory, sessionVwap), null);
 }
 
 public interface IDynamicStrikeSelector

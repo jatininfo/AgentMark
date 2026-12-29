@@ -279,6 +279,14 @@ export interface SignalItem {
   vix5DaySlope: number;
   passedFilters: boolean;
   outcomeReason: string;
+  gateStage?: string;
+  executionMode?: string;
+  sessionVwap?: number;
+  ema20?: number;
+  squeezeBarsCount?: number;
+  candleClosePosition?: number;
+  atr5m?: number;
+  proposalId?: string | null;
   recordedAtUtc: string;
 }
 
@@ -291,7 +299,134 @@ export interface SignalsResponse {
     passRatePct: number;
     avgRvol: number;
     topReasons: Array<{ reason: string; count: number; passed: boolean }>;
+    gateBreakdown?: Array<{ gate: string; count: number; passed: boolean }>;
+    strategies?: string[];
   };
+  dbError?: string | null;
+  generatedAtUtc: string;
+}
+
+export interface GateCountItem {
+  gateStage: string;
+  count: number;
+  pctOfTotal: number;
+}
+
+export interface BucketPerformanceItem {
+  key: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  netPnlInr: number;
+  avgRMultiple: number;
+}
+
+export interface EquityPointItem {
+  dateIst: string;
+  netPnlInr: number;
+  cumulativeNetPnlInr: number;
+  trades: number;
+  wins: number;
+}
+
+export interface TradePerformanceItem {
+  positionId: string;
+  proposalId: string;
+  signalId: string | null;
+  strategyName: string;
+  executionMode: string;
+  underlying: string;
+  tradingSymbol: string;
+  direction: string;
+  entryWindow: string;
+  outcome: 'WIN' | 'LOSS' | 'BREAKEVEN' | 'OPEN' | string;
+  isClosed: boolean;
+  initialQuantity: number;
+  lots: number;
+  entryPrice: number;
+  exitPrice: number | null;
+  currentLtp: number;
+  hardSlPrice: number;
+  target1Price: number;
+  maxRiskInr: number;
+  grossPnlInr: number;
+  estimatedCostInr: number;
+  netPnlInr: number;
+  returnPct: number;
+  rMultiple: number;
+  mfePct: number;
+  maePct: number;
+  isTarget1Hit: boolean;
+  isBreakevenMoved: boolean;
+  exitReason: string;
+  durationMinutes: number | null;
+  signalRvol: number | null;
+  signalVix: number | null;
+  squeezeBarsCount: number | null;
+  candleClosePosition: number | null;
+  aiConfidenceScore: number | null;
+  regime: string | null;
+  openedAtUtc: string;
+  closedAtUtc: string | null;
+}
+
+export interface StrategyPerformanceSummary {
+  strategyName: string;
+  sourceType: string;
+  totalEvaluations: number;
+  signalsPassed: number;
+  signalsBlocked: number;
+  signalPassRatePct: number;
+  proposalsTotal: number;
+  proposalsFilled: number;
+  proposalsRejected: number;
+  proposalsExpired: number;
+  proposalsRiskAborted: number;
+  proposalFillRatePct: number;
+  totalTrades: number;
+  openTrades: number;
+  closedTrades: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  winRatePct: number;
+  grossProfitInr: number;
+  grossLossInr: number;
+  totalGrossPnlInr: number;
+  totalEstimatedCostInr: number;
+  totalNetPnlInr: number;
+  unrealizedNetPnlInr: number;
+  profitFactor: number;
+  expectancyInr: number;
+  expectancyR: number;
+  avgWinInr: number;
+  avgLossInr: number;
+  payoffRatio: number;
+  bestTradeInr: number;
+  worstTradeInr: number;
+  avgRMultiple: number;
+  maxDrawdownInr: number;
+  maxDrawdownPct: number;
+  maxConsecutiveWins: number;
+  maxConsecutiveLosses: number;
+  avgDurationMinutes: number;
+  avgMfePct: number;
+  avgMaePct: number;
+  gateBreakdown: GateCountItem[];
+  byDirection: BucketPerformanceItem[];
+  byExitReason: BucketPerformanceItem[];
+  byEntryWindow: BucketPerformanceItem[];
+  equityCurve: EquityPointItem[];
+}
+
+export interface PerformanceResponse {
+  overall: StrategyPerformanceSummary;
+  byStrategy: StrategyPerformanceSummary[];
+  trades: TradePerformanceItem[];
+  availableStrategies: string[];
+  costPerLotRoundTripInr: number;
+  capitalInr: number;
   dbError?: string | null;
   generatedAtUtc: string;
 }

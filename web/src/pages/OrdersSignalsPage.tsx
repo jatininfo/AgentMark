@@ -34,10 +34,16 @@ const ORDER_BADGE: Record<string, string> = {
 
 export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) => {
   const [signalFilter, setSignalFilter] = useState<'all' | 'passed' | 'blocked'>('all');
+  const [gateFilter, setGateFilter] = useState<string>('all');
 
-  const signalItems = (signals?.items ?? []).filter((s) =>
-    signalFilter === 'all' ? true : signalFilter === 'passed' ? s.passedFilters : !s.passedFilters,
-  );
+  const gates = ['all', ...(signals?.summary.gateBreakdown ?? []).map((g) => g.gate)];
+
+  const signalItems = (signals?.items ?? []).filter((s) => {
+    if (signalFilter === 'passed' && !s.passedFilters) return false;
+    if (signalFilter === 'blocked' && s.passedFilters) return false;
+    if (gateFilter !== 'all' && (s.gateStage ?? '').toUpperCase() !== gateFilter.toUpperCase()) return false;
+    return true;
+  });
 
   const signalDonut = signals?.summary.total
     ? [
@@ -225,9 +231,16 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
       {/* Strategy Signal Log */}
       <ExpandableCard
         title={<><Radar size={14} className="info" /> Strategy Signal Log ({signalItems.length})</>}
-        subtitle="Every V-Squeeze evaluation with RVOL, VIX, 5D slope, and filter reason"
+        subtitle="Every evaluation & scanner signal recorded in PostgreSQL with gate stage, RVOL, VIX, VWAP & squeeze bars"
         actions={
           <>
+            {gates.length > 1 && (
+              <select className="input" style={{ width: 150 }} value={gateFilter} onChange={(e) => setGateFilter(e.target.value)}>
+                {gates.map((g) => (
+                  <option key={g} value={g}>{g === 'all' ? 'All Gates' : g}</option>
+                ))}
+              </select>
+            )}
             <div className="segmented">
               <button className={`seg-btn ${signalFilter === 'all' ? 'active' : ''}`} onClick={() => setSignalFilter('all')}>All</button>
               <button className={`seg-btn ${signalFilter === 'passed' ? 'active' : ''}`} onClick={() => setSignalFilter('passed')}>Passed</button>
@@ -237,7 +250,7 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
           </>
         }
       >
-        {() =>
+        {(isFullscreen) =>
           signalItems.length === 0 ? (
             <div className="empty-state">No strategy signals match this filter.</div>
           ) : (
@@ -245,11 +258,13 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Underlying</th>
+                    <th>Strategy / Underlying</th>
                     <th>Dir</th>
-                    <th className="num">Futures</th>
+                    <th>Gate</th>
+                    <th className="num">Price</th>
                     <th className="num">RVOL</th>
                     <th className="num">VIX (5D)</th>
+                    {isFullscreen && <th className="num">VWAP / EMA20 / Sqz</th>}
                     <th>Filter</th>
                     <th>Outcome Reason</th>
                     <th>Recorded (IST)</th>
@@ -258,11 +273,20 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
                 <tbody>
                   {signalItems.map((s) => (
                     <tr key={s.logId}>
-                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{s.underlying}</td>
+                      <td>
+                        <div className="mono" style={{ color: 'var(--text-primary)' }}>{s.underlying}</div>
+                        <div className="muted" style={{ fontSize: 10.5 }}>{s.strategyName}</div>
+                      </td>
                       <td><span className={`badge ${s.direction === 'LongCE' ? 'green' : 'red'}`}>{s.direction}</span></td>
+                      <td><span className={`badge ${s.gateStage === 'PASSED' ? 'green' : s.gateStage === 'SCANNER' ? 'blue' : 'amber'}`}>{s.gateStage ?? 'SIGNAL'}</span></td>
                       <td className="num mono">₹{formatPrice(s.futuresPrice)}</td>
                       <td className={`num mono ${s.rvol >= 2.2 ? 'pos' : s.rvol >= 1.8 ? 'warn' : ''}`}>{s.rvol.toFixed(2)}x</td>
                       <td className="num mono">{s.vix.toFixed(2)} ({s.vix5DaySlope >= 0 ? '+' : ''}{s.vix5DaySlope.toFixed(2)})</td>
+                      {isFullscreen && (
+                        <td className="num mono" style={{ fontSize: 11 }}>
+                          {s.sessionVwap ? `₹${s.sessionVwap.toFixed(1)}` : '—'} / {s.ema20 ? `₹${s.ema20.toFixed(1)}` : '—'} / {s.squeezeBarsCount ?? 0}b
+                        </td>
+                      )}
                       <td><span className={`badge ${s.passedFilters ? 'green' : 'amber'}`}>{s.passedFilters ? 'PASS' : 'FILTERED'}</span></td>
                       <td style={{ maxWidth: 320 }}>{s.outcomeReason}</td>
                       <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(s.recordedAtUtc)}</td>

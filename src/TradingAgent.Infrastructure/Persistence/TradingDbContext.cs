@@ -61,6 +61,14 @@ public sealed class StrategySignalLogEntity
     public bool PassedFilters { get; set; }
     public string OutcomeReason { get; set; } = string.Empty;
     public DateTime RecordedAtUtc { get; set; }
+    public string GateStage { get; set; } = "SIGNAL";
+    public string ExecutionMode { get; set; } = "PAPER";
+    public decimal SessionVwap { get; set; }
+    public decimal Ema20 { get; set; }
+    public int SqueezeBarsCount { get; set; }
+    public decimal CandleClosePosition { get; set; }
+    public decimal Atr5m { get; set; }
+    public Guid? ProposalId { get; set; }
 }
 
 public sealed class PositionEntity
@@ -92,6 +100,11 @@ public sealed class PositionEntity
     public decimal? ExitPrice { get; set; }
     public ExitReason ExitReason { get; set; }
     public DateTime? ClosedAtUtc { get; set; }
+    public string StrategyName { get; set; } = "VSqueezeOptionStrategy";
+    public string ExecutionMode { get; set; } = "PAPER";
+    public decimal MaxFavorableExcursionPct { get; set; }
+    public decimal MaxAdverseExcursionPct { get; set; }
+    public decimal MaxRiskInr { get; set; }
 }
 
 public sealed class TradingDbContext : DbContext
@@ -133,8 +146,12 @@ public sealed class TradingDbContext : DbContext
             e.ToTable("strategy_signal_logs");
             e.HasKey(x => x.LogId);
             e.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.GateStage).HasMaxLength(32);
+            e.Property(x => x.ExecutionMode).HasMaxLength(16);
             e.HasIndex(x => x.SignalId);
             e.HasIndex(x => x.RecordedAtUtc);
+            e.HasIndex(x => new { x.StrategyName, x.RecordedAtUtc });
+            e.HasIndex(x => x.GateStage);
         });
 
         modelBuilder.Entity<PositionEntity>(e =>
@@ -143,8 +160,11 @@ public sealed class TradingDbContext : DbContext
             e.HasKey(x => x.PositionId);
             e.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
             e.Property(x => x.ExitReason).HasConversion<string>().HasMaxLength(32);
+            e.Property(x => x.StrategyName).HasMaxLength(64);
+            e.Property(x => x.ExecutionMode).HasMaxLength(16);
             e.HasIndex(x => x.IsClosed);
             e.HasIndex(x => x.ProposalId);
+            e.HasIndex(x => x.StrategyName);
         });
     }
 }

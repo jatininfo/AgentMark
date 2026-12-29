@@ -113,6 +113,19 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             {
                 if (!_positions.TryGetValue(pos.PositionId, out var current) || current.IsClosed) continue;
 
+                // Track intra-trade MFE (best unrealized %) and MAE (worst unrealized %).
+                if (current.EntryPrice > 0m)
+                {
+                    var excursionPct = Math.Round((tick.Ltp - current.EntryPrice) / current.EntryPrice * 100m, 2);
+                    var newMfe = Math.Max(current.MaxFavorableExcursionPct, excursionPct);
+                    var newMae = Math.Min(current.MaxAdverseExcursionPct, excursionPct);
+                    if (newMfe != current.MaxFavorableExcursionPct || newMae != current.MaxAdverseExcursionPct)
+                    {
+                        current = current with { MaxFavorableExcursionPct = newMfe, MaxAdverseExcursionPct = newMae };
+                        _positions[current.PositionId] = current;
+                    }
+                }
+
                 // 1. Check Hard Premium SL (backup for broker-resident SL and primary trigger in Paper mode).
                 if (tick.Ltp <= current.HardSlPrice)
                 {

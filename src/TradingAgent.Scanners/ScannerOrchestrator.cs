@@ -23,6 +23,7 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
     private readonly IClock _clock;
     private readonly ILogger<ScannerOrchestrator> _logger;
     private readonly ITelegramHitlService? _telegram;
+    private readonly IStrategySignalLogRepository? _signalLogRepo;
     private readonly UniversalEngineOptions _engineOptions;
     private readonly TradingOptions _tradingOptions;
 
@@ -35,7 +36,8 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         ILogger<ScannerOrchestrator> logger,
         ITelegramHitlService? telegram = null,
         IOptions<UniversalEngineOptions>? engineOptions = null,
-        IOptions<TradingOptions>? tradingOptions = null)
+        IOptions<TradingOptions>? tradingOptions = null,
+        IStrategySignalLogRepository? signalLogRepo = null)
     {
         _scanners = scanners.ToDictionary(s => s.Definition.ScannerId, StringComparer.OrdinalIgnoreCase);
         _repo = repo;
@@ -44,6 +46,7 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         _clock = clock;
         _logger = logger;
         _telegram = telegram;
+        _signalLogRepo = signalLogRepo;
         _engineOptions = engineOptions?.Value ?? new UniversalEngineOptions();
         _tradingOptions = tradingOptions?.Value ?? new TradingOptions();
     }
@@ -241,6 +244,41 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not persist scanner run {RunId} (DB may be unavailable)", record.RunId);
+        }
+
+        if (_signalLogRepo is null || record.Candidates.Count == 0) return;
+
+        var mode = _tradingOptions.ExecutionMode.ToString().ToUpperInvariant();
+        foreach (var c in record.Candidates)
+        {
+            try
+            {
+                var dir = c.Direction.Contains("SHORT", StringComparison.OrdinalIgnoreCase)
+                          || c.Direction.Contains("BEAR", StringComparison.OrdinalIgnoreCase)
+                          || c.Direction.Contains("PE", StringComparison.OrdinalIgnoreCase)
+                    ? Domain.Enums.TradeDirection.ShortPE
+                    : Domain.Enums.TradeDirection.LongCE;
+                var passed = c.TradeDecision.Equals("CONFIRMED_TRADE_CANDIDATE", StringComparison.OrdinalIgnoreCase);
+                await _signalLogRepo.AddAsync(new Domain.Models.StrategySignalLogRecord(
+                    Guid.NewGuid(),
+                    c.CandidateId,
+                    record.ScannerId,
+                    c.Symbol,
+                    dir,
+                    c.ReferencePrice ?? 0m,
+                    c.Score.VolumeScore,
+                    0m,
+                    0m,
+                    passed,
+                    $"{c.TradeDecision} | Score={c.Score.CombinedScore:0.0} (cov {c.Score.DataCoveragePct:0}%) | {c.Explanation}",
+                    c.DataTimestampUtc.UtcDateTime,
+                    "SCANNER",
+                    mode), ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not persist scanner signal log for {ScannerId}/{Symbol}", record.ScannerId, c.Symbol);
+            }
         }
     }
 }
