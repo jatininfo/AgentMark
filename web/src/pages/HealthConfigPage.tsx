@@ -1,9 +1,20 @@
-import React from 'react';
-import { CheckCircle2, HeartPulse, RefreshCw, Settings2, Wallet, XCircle, AlertTriangle, MinusCircle } from 'lucide-react';
+import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, HeartPulse, RefreshCw, Settings2, ShieldAlert, Wallet, XCircle, AlertTriangle, MinusCircle } from 'lucide-react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { ConfigResponse, FundsResponse, HealthResponse } from '../types';
+import { api } from '../lib/api';
 import { formatInr } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
+
+interface ExecutionSettingsDto {
+  executionMode: 'PAPER' | 'LIVE' | string;
+  autoExecuteInPaperMode: boolean;
+  autoExecuteInLiveMode: boolean;
+  autoExecuteScannerSignals: boolean;
+  notifyTelegramOnAllSignals: boolean;
+  updatedAtUtc: string;
+}
 
 interface Props {
   health?: HealthResponse;
@@ -56,6 +67,39 @@ export const HealthConfigPage: React.FC<Props> = ({
   onRefreshHealth,
   onRefreshFunds,
 }) => {
+  const queryClient = useQueryClient();
+  const [saving, setSaving] = useState(false);
+  const [confirmLive, setConfirmLive] = useState('');
+  const [settingsMsg, setSettingsMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const settingsQuery = useQuery({
+    queryKey: ['execution-settings'],
+    queryFn: () => api.get<ExecutionSettingsDto>('/api/v1/settings/execution'),
+    refetchInterval: 15_000,
+  });
+
+  const es = settingsQuery.data;
+
+  const updateSettings = async (patch: Record<string, unknown>) => {
+    setSaving(true);
+    setSettingsMsg(null);
+    try {
+      const updated = await api.put<ExecutionSettingsDto>('/api/v1/settings/execution', {
+        ...patch,
+        confirmLivePhrase: confirmLive.trim() || undefined,
+      });
+      queryClient.setQueryData(['execution-settings'], updated);
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
+      queryClient.invalidateQueries({ queryKey: ['config'] });
+      setConfirmLive('');
+      setSettingsMsg({ kind: 'ok', text: `Saved: Mode=${updated.executionMode}, AutoPaper=${updated.autoExecuteInPaperMode}, AutoLive=${updated.autoExecuteInLiveMode}, AutoScanner=${updated.autoExecuteScannerSignals}` });
+    } catch (err) {
+      setSettingsMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Failed updating execution settings' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const deps = health?.dependencies ?? [];
   const latencyChart = deps
     .filter((d) => d.latencyMs !== null && d.latencyMs !== undefined)
@@ -65,6 +109,124 @@ export const HealthConfigPage: React.FC<Props> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Interactive Trade Execution Settings */}
+      <div className="card">
+        <div className="card-header" style={{ flexWrap: 'wrap' }}>
+          <div>
+            <h2 className="card-title">
+              <ShieldAlert size={15} className={es?.executionMode === 'LIVE' ? 'neg' : 'info'} />
+              Trade Execution Settings (Paper / Live Automation)
+            </h2>
+            <div className="card-subtitle">
+              In <strong>PAPER</strong> mode, orders are <strong>NEVER sent to DhanHQ</strong> — profit/loss and all trade statistics are simulated & persisted in PostgreSQL.
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className={`badge ${es?.executionMode === 'LIVE' ? 'red' : 'blue'}`}>
+              ACTIVE: {es?.executionMode ?? 'PAPER'}
+            </span>
+            <TimestampBadge utc={es?.updatedAtUtc} nowMs={nowMs} prefix="Updated" />
+          </div>
+        </div>
+
+        <div className="kv-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+          <div className="kv-item" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="kv-key">Execution Mode</div>
+            <div className="segmented">
+              <button
+                className={`seg-btn ${es?.executionMode !== 'LIVE' ? 'active' : ''}`}
+                disabled={saving}
+                onClick={() => updateSettings({ executionMode: 'PAPER', autoExecuteInLiveMode: false })}
+              >
+                PAPER (Simulated)
+              </button>
+              <button
+                className={`seg-btn ${es?.executionMode === 'LIVE' ? 'active' : ''}`}
+                disabled={saving}
+                onClick={() => updateSettings({ executionMode: 'LIVE' })}
+              >
+                LIVE (Broker)
+              </button>
+            </div>
+          </div>
+
+          <div className="kv-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <div>
+              <div className="kv-key">Auto-Execute in Paper</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Simulate trade & track P&L on every signal</div>
+            </div>
+            <button
+              className={`btn btn-sm ${es?.autoExecuteInPaperMode ? 'btn-primary' : ''}`}
+              disabled={saving || !es}
+              onClick={() => updateSettings({ autoExecuteInPaperMode: !es?.autoExecuteInPaperMode })}
+            >
+              {es?.autoExecuteInPaperMode ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="kv-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <div>
+              <div className="kv-key">Auto-Execute in Live</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Auto-send broker order after risk gate</div>
+            </div>
+            <button
+              className={`btn btn-sm ${es?.autoExecuteInLiveMode ? 'btn-danger' : ''}`}
+              disabled={saving || !es}
+              onClick={() => updateSettings({ autoExecuteInLiveMode: !es?.autoExecuteInLiveMode })}
+            >
+              {es?.autoExecuteInLiveMode ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="kv-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <div>
+              <div className="kv-key">Auto-Execute Scanner Signals</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Confirmed scanner Entry/SL/Target trades</div>
+            </div>
+            <button
+              className={`btn btn-sm ${es?.autoExecuteScannerSignals ? 'btn-amber' : ''}`}
+              disabled={saving || !es}
+              onClick={() => updateSettings({ autoExecuteScannerSignals: !es?.autoExecuteScannerSignals })}
+            >
+              {es?.autoExecuteScannerSignals ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="kv-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <div>
+              <div className="kv-key">Telegram Signal Alerts</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Send Execute / SL / Target on signals</div>
+            </div>
+            <button
+              className={`btn btn-sm ${es?.notifyTelegramOnAllSignals ? 'btn-primary' : ''}`}
+              disabled={saving || !es}
+              onClick={() => updateSettings({ notifyTelegramOnAllSignals: !es?.notifyTelegramOnAllSignals })}
+            >
+              {es?.notifyTelegramOnAllSignals ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
+          <input
+            className="input mono"
+            style={{ width: 240 }}
+            placeholder="Type ENABLE LIVE to unlock live mode"
+            value={confirmLive}
+            onChange={(e) => setConfirmLive(e.target.value)}
+          />
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+            Required before switching to <strong>LIVE</strong> or turning on <strong>Auto-Execute in Live</strong>. Changes persist in Redis.
+          </span>
+        </div>
+
+        {settingsMsg && (
+          <div className={`banner ${settingsMsg.kind === 'ok' ? 'info' : 'danger'}`} style={{ marginTop: 10, padding: '8px 12px', fontSize: 12 }}>
+            {settingsMsg.text}
+          </div>
+        )}
+      </div>
+
       {/* Overall Health Card */}
       <div className="card">
         <div className="card-header" style={{ flexWrap: 'wrap' }}>

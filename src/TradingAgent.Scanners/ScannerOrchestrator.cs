@@ -24,6 +24,7 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
     private readonly ILogger<ScannerOrchestrator> _logger;
     private readonly ITelegramHitlService? _telegram;
     private readonly IStrategySignalLogRepository? _signalLogRepo;
+    private readonly IScannerSignalExecutor? _signalExecutor;
     private readonly UniversalEngineOptions _engineOptions;
     private readonly TradingOptions _tradingOptions;
 
@@ -37,7 +38,8 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         ITelegramHitlService? telegram = null,
         IOptions<UniversalEngineOptions>? engineOptions = null,
         IOptions<TradingOptions>? tradingOptions = null,
-        IStrategySignalLogRepository? signalLogRepo = null)
+        IStrategySignalLogRepository? signalLogRepo = null,
+        IScannerSignalExecutor? signalExecutor = null)
     {
         _scanners = scanners.ToDictionary(s => s.Definition.ScannerId, StringComparer.OrdinalIgnoreCase);
         _repo = repo;
@@ -47,6 +49,7 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         _logger = logger;
         _telegram = telegram;
         _signalLogRepo = signalLogRepo;
+        _signalExecutor = signalExecutor;
         _engineOptions = engineOptions?.Value ?? new UniversalEngineOptions();
         _tradingOptions = tradingOptions?.Value ?? new TradingOptions();
     }
@@ -152,6 +155,18 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
             }, CancellationToken.None);
 
             await NotifyTelegramIfSignalsAsync(record, CancellationToken.None);
+
+            if (_signalExecutor is not null && record.CandidatesFound > 0)
+            {
+                try
+                {
+                    await _signalExecutor.ExecuteConfirmedCandidatesAsync(record, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Scanner auto-execution failed for {ScannerId}", record.ScannerId);
+                }
+            }
 
             return record;
         }
@@ -259,13 +274,18 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
                     ? Domain.Enums.TradeDirection.ShortPE
                     : Domain.Enums.TradeDirection.LongCE;
                 var passed = c.TradeDecision.Equals("CONFIRMED_TRADE_CANDIDATE", StringComparison.OrdinalIgnoreCase);
+                var execPx = c.ReferencePrice ?? 0m;
+                var slPx = c.StopLoss ?? 0m;
+                var tgtPx = c.Target1 ?? 0m;
+                var riskUnit = execPx > 0m && slPx > 0m ? Math.Abs(execPx - slPx) : 0m;
+                var rr = riskUnit > 0m && tgtPx > 0m ? Math.Round(Math.Abs(tgtPx - execPx) / riskUnit, 2) : 0m;
                 await _signalLogRepo.AddAsync(new Domain.Models.StrategySignalLogRecord(
                     Guid.NewGuid(),
                     c.CandidateId,
                     record.ScannerId,
                     c.Symbol,
                     dir,
-                    c.ReferencePrice ?? 0m,
+                    execPx,
                     c.Score.VolumeScore,
                     0m,
                     0m,
@@ -273,7 +293,11 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
                     $"{c.TradeDecision} | Score={c.Score.CombinedScore:0.0} (cov {c.Score.DataCoveragePct:0}%) | {c.Explanation}",
                     c.DataTimestampUtc.UtcDateTime,
                     "SCANNER",
-                    mode), ct);
+                    mode,
+                    ExecutePrice: execPx,
+                    StopLossPrice: slPx,
+                    TargetPrice: tgtPx,
+                    RiskRewardRatio: rr), ct);
             }
             catch (Exception ex)
             {

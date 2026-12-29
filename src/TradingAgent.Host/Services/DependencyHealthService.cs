@@ -44,6 +44,7 @@ public sealed class DependencyHealthService : IDependencyHealthService
     private readonly IDhanScripMasterService _scripMaster;
     private readonly IMarketFeedStatus _feedStatus;
     private readonly ITelegramHealthCheck _telegramHealth;
+    private readonly TradingAgent.Domain.Universal.INseMcpClient? _nseMcp;
     private readonly DhanOptions _dhanOptions;
     private readonly AiOptions _aiOptions;
     private readonly TradingOptions _tradingOptions;
@@ -52,6 +53,7 @@ public sealed class DependencyHealthService : IDependencyHealthService
     private readonly object _cacheLock = new();
     private (DateTime ExpiresAtUtc, DependencyCheckResult Result)? _cachedDhanRest;
     private (DateTime ExpiresAtUtc, DependencyCheckResult Result)? _cachedTelegram;
+    private (DateTime ExpiresAtUtc, DependencyCheckResult Result)? _cachedNseMcp;
 
     public DependencyHealthService(
         IDbContextFactory<TradingDbContext> dbFactory,
@@ -63,7 +65,8 @@ public sealed class DependencyHealthService : IDependencyHealthService
         IOptions<DhanOptions> dhanOptions,
         IOptions<AiOptions> aiOptions,
         IOptions<TradingOptions> tradingOptions,
-        IClock clock)
+        IClock clock,
+        TradingAgent.Domain.Universal.INseMcpClient? nseMcp = null)
     {
         _dbFactory = dbFactory;
         _redis = redis;
@@ -75,6 +78,7 @@ public sealed class DependencyHealthService : IDependencyHealthService
         _aiOptions = aiOptions.Value;
         _tradingOptions = tradingOptions.Value;
         _clock = clock;
+        _nseMcp = nseMcp;
     }
 
     public async Task<HealthReport> CheckReadinessAsync(CancellationToken ct = default)
@@ -102,8 +106,9 @@ public sealed class DependencyHealthService : IDependencyHealthService
         var redisTask = CheckRedisAsync(ct);
         var dhanRestTask = CheckDhanRestCachedAsync(bypassCache, ct);
         var telegramTask = CheckTelegramCachedAsync(bypassCache, ct);
+        var nseMcpTask = CheckNseMcpCachedAsync(bypassCache, ct);
 
-        await Task.WhenAll(pgTask, redisTask, dhanRestTask, telegramTask);
+        await Task.WhenAll(pgTask, redisTask, dhanRestTask, telegramTask, nseMcpTask);
 
         var deps = new Dictionary<string, DependencyCheckResult>(StringComparer.Ordinal)
         {
@@ -114,7 +119,8 @@ public sealed class DependencyHealthService : IDependencyHealthService
             ["dhanOrderFeed"] = CheckDhanOrderFeed(),
             ["dhanScripMaster"] = CheckDhanScripMaster(),
             ["telegram"] = await telegramTask,
-            ["ai"] = CheckAiConfig()
+            ["ai"] = CheckAiConfig(),
+            ["nseMcp"] = await nseMcpTask
         };
 
         return new HealthReport(
@@ -357,6 +363,50 @@ public sealed class DependencyHealthService : IDependencyHealthService
             _cachedTelegram = (_clock.UtcNow.Add(ExternalCacheTtl), result);
         }
 
+        return result;
+    }
+
+    private async Task<DependencyCheckResult> CheckNseMcpCachedAsync(bool bypassCache, CancellationToken ct)
+    {
+        if (_nseMcp is null || !_nseMcp.IsEnabled)
+        {
+            return new DependencyCheckResult(Skipped, false, null, "NSE MCP disabled");
+        }
+
+        if (!bypassCache)
+        {
+            lock (_cacheLock)
+            {
+                if (_cachedNseMcp is { } cached && _clock.UtcNow < cached.ExpiresAtUtc)
+                {
+                    return cached.Result;
+                }
+            }
+        }
+
+        var sw = Stopwatch.StartNew();
+        DependencyCheckResult result;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            var report = await _nseMcp.CheckHealthAsync(timeoutCts.Token);
+            sw.Stop();
+            var detail = $"bhavcopy={(report.Bhavcopy.Healthy ? $"{report.Bhavcopy.ToolCount} tools" : "down")}, cmmkt={(report.MarketLive.Healthy ? $"{report.MarketLive.ToolCount} tools" : "down")}";
+            result = report.Healthy
+                ? new DependencyCheckResult(Healthy, false, sw.ElapsedMilliseconds, detail)
+                : new DependencyCheckResult(Degraded, false, sw.ElapsedMilliseconds, detail);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            result = new DependencyCheckResult(Degraded, false, sw.ElapsedMilliseconds, Truncate(ex.Message));
+        }
+
+        lock (_cacheLock)
+        {
+            _cachedNseMcp = (_clock.UtcNow.Add(ExternalCacheTtl), result);
+        }
         return result;
     }
 

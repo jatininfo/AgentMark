@@ -26,6 +26,10 @@ public sealed class TradingOptions
     public TimeOnly HardSquareOffTimeIst { get; set; } = new(15, 15, 0);
     /// <summary>When true and ExecutionMode == Paper, automatically simulates entry & tracks P&L on triggered V-Squeeze signals. Strictly ignored in Live mode.</summary>
     public bool AutoExecuteInPaperMode { get; set; } = true;
+    /// <summary>When true and ExecutionMode == Live, automatically submits live broker orders after PreTradeRiskGate passes. Default false for safety.</summary>
+    public bool AutoExecuteInLiveMode { get; set; } = false;
+    /// <summary>When true, automatically executes CONFIRMED_TRADE_CANDIDATE scanner signals (simulated in Paper mode with zero broker orders; live only for verified scrip master instruments when AutoExecuteInLiveMode is true).</summary>
+    public bool AutoExecuteScannerSignals { get; set; } = false;
     /// <summary>Send concise Telegram notifications whenever a strategy signal triggers (including filtered signals).</summary>
     public bool NotifyTelegramOnAllSignals { get; set; } = true;
 }
@@ -208,4 +212,23 @@ public sealed class UniversalEngineOptions
     public bool NotifyTelegramOnScannerSignals { get; set; } = true;
     /// <summary>Deduplication window (seconds) for identical scheduled scanner alerts on Telegram.</summary>
     public int ScannerTelegramCooldownSeconds { get; set; } = 300;
+}
+
+/// <summary>
+/// Configuration for NSE's official free Streamable-HTTP MCP servers (mcp.nseindia.in).
+/// Note: CM Live data is delayed 1-3 min and EOD bhavcopy prices are unadjusted for splits/bonuses;
+/// DhanHQ remains primary for live V-Squeeze execution, ticks, and option chains.
+/// </summary>
+public sealed class NseMcpOptions
+{
+    public const string SectionName = "NseMcp";
+
+    public bool Enabled { get; set; } = true;
+    public string BhavcopyEndpoint { get; set; } = "https://mcp.nseindia.in/bhavcopy/cm/mcp";
+    public string MarketLiveEndpoint { get; set; } = "https://mcp.nseindia.in/cmmkt/mcp";
+    public int TimeoutSeconds { get; set; } = 15;
+    public int MinRequestIntervalMs { get; set; } = 500;
+    public bool UseAsFallbackForDhan { get; set; } = true;
+    public TimeOnly BhavcopySyncTimeIst { get; set; } = new(17, 0, 0);
+    public int CacheTtlSeconds { get; set; } = 60;
 }

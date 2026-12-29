@@ -28,6 +28,8 @@ public sealed class DhanScannerDataAccessor : IScannerDataAccessor
     private readonly TradingOptions _tradingOpt;
     private readonly DhanOptions _dhanOpt;
     private readonly UniversalEngineOptions _umeOpt;
+    private readonly INseMcpClient? _nseMcp;
+    private readonly NseMcpOptions _nseMcpOpt;
     private readonly IClock _clock;
 
     public string PrimaryUnderlying => _tradingOpt.PrimaryUnderlying;
@@ -46,7 +48,9 @@ public sealed class DhanScannerDataAccessor : IScannerDataAccessor
         IOptions<TradingOptions> tradingOpt,
         IOptions<DhanOptions> dhanOpt,
         IOptions<UniversalEngineOptions> umeOpt,
-        IClock clock)
+        IClock clock,
+        INseMcpClient? nseMcp = null,
+        IOptions<NseMcpOptions>? nseMcpOpt = null)
     {
         _dhanRest = dhanRest;
         _scripMaster = scripMaster;
@@ -61,25 +65,57 @@ public sealed class DhanScannerDataAccessor : IScannerDataAccessor
         _dhanOpt = dhanOpt.Value;
         _umeOpt = umeOpt.Value;
         _clock = clock;
+        _nseMcp = nseMcp;
+        _nseMcpOpt = nseMcpOpt?.Value ?? new NseMcpOptions();
     }
 
     public async Task<IReadOnlyList<NormalizedQuote>> GetEquityQuotesAsync(CancellationToken ct = default)
     {
         var now = new DateTimeOffset(_clock.UtcNow, TimeSpan.Zero);
         var quotes = new List<NormalizedQuote>();
+        var missing = new List<string>();
 
         foreach (var symbol in _umeOpt.DefaultEquityUniverse)
         {
             var scrip = FindEquityScrip(symbol);
-            if (scrip is null) continue;
+            if (scrip is null)
+            {
+                missing.Add(symbol);
+                continue;
+            }
             var ltp = await _redis.GetLtpAsync(scrip.SecurityId, ct);
-            if (!ltp.HasValue || ltp.Value <= 0m) continue;
+            if (!ltp.HasValue || ltp.Value <= 0m)
+            {
+                missing.Add(symbol);
+                continue;
+            }
 
             quotes.Add(new NormalizedQuote(
                 scrip.SecurityId, symbol, "NSE",
                 ltp.Value, ltp.Value, ltp.Value, ltp.Value, ltp.Value,
                 null, null, null, null, null, null,
                 now, now, "DhanHQ", DataQualityStatus.Valid));
+        }
+
+        // Seamless fallback to official NSE MCP bulk EOD quote snapshot for symbols missing in DhanHQ/Redis cache.
+        if (missing.Count > 0 && _nseMcp is { IsEnabled: true } && _nseMcpOpt.UseAsFallbackForDhan)
+        {
+            try
+            {
+                var mcpQuotes = await _nseMcp.GetBulkQuotesAsync(missing, ct);
+                var existingSymbols = quotes.Select(q => q.Symbol).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var mq in mcpQuotes)
+                {
+                    if (existingSymbols.Add(mq.Symbol))
+                    {
+                        quotes.Add(mq);
+                    }
+                }
+            }
+            catch
+            {
+                // Keep DhanHQ quotes only if NSE MCP is temporarily unreachable.
+            }
         }
 
         return quotes;
@@ -110,42 +146,59 @@ public sealed class DhanScannerDataAccessor : IScannerDataAccessor
             }
         }
 
-        if (string.IsNullOrWhiteSpace(_dhanOpt.AccessToken) || string.IsNullOrWhiteSpace(_dhanOpt.ClientId))
+        if (!string.IsNullOrWhiteSpace(_dhanOpt.AccessToken) && !string.IsNullOrWhiteSpace(_dhanOpt.ClientId))
         {
-            return [];
-        }
-
-        try
-        {
-            if (symbol.Equals(_tradingOpt.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase) && interval == "1d")
+            try
             {
-                var daily = await _dhanRest.GetDailyHistoricalAsync(
-                    _tradingOpt.PrimarySpotSecurityId, _tradingOpt.PrimarySpotSegment, "INDEX",
-                    todayIst.AddDays(-Math.Clamp(lookbackDays, 30, 730)), todayIst, 0, ct);
-                return MapCandles(_tradingOpt.PrimarySpotSecurityId, symbol, "1d", daily, TimeSpan.FromDays(1));
+                if (symbol.Equals(_tradingOpt.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase) && interval == "1d")
+                {
+                    var daily = await _dhanRest.GetDailyHistoricalAsync(
+                        _tradingOpt.PrimarySpotSecurityId, _tradingOpt.PrimarySpotSegment, "INDEX",
+                        todayIst.AddDays(-Math.Clamp(lookbackDays, 30, 730)), todayIst, 0, ct);
+                    if (daily.Count > 0) return MapCandles(_tradingOpt.PrimarySpotSecurityId, symbol, "1d", daily, TimeSpan.FromDays(1));
+                }
+
+                var eq = FindEquityScrip(symbol);
+                if (eq is not null)
+                {
+                    if (interval == "1d")
+                    {
+                        var daily = await _dhanRest.GetDailyHistoricalAsync(
+                            eq.SecurityId, "NSE_EQ", "EQUITY",
+                            todayIst.AddDays(-Math.Clamp(lookbackDays, 30, 730)), todayIst, 0, ct);
+                        if (daily.Count > 0) return MapCandles(eq.SecurityId, symbol, "1d", daily, TimeSpan.FromDays(1));
+                    }
+                    else
+                    {
+                        var mins = interval == "1m" ? 1 : 5;
+                        var intra = await _dhanRest.GetIntradayHistoricalAsync(
+                            eq.SecurityId, "NSE_EQ", "EQUITY", mins,
+                            now.UtcDateTime.AddDays(-Math.Clamp(lookbackDays, 1, 10)), now.UtcDateTime, ct);
+                        if (intra.Count > 0) return MapCandles(eq.SecurityId, symbol, interval, intra, TimeSpan.FromMinutes(mins));
+                    }
+                }
             }
-
-            var eq = FindEquityScrip(symbol);
-            if (eq is null) return [];
-
-            if (interval == "1d")
+            catch
             {
-                var daily = await _dhanRest.GetDailyHistoricalAsync(
-                    eq.SecurityId, "NSE_EQ", "EQUITY",
-                    todayIst.AddDays(-Math.Clamp(lookbackDays, 30, 730)), todayIst, 0, ct);
-                return MapCandles(eq.SecurityId, symbol, "1d", daily, TimeSpan.FromDays(1));
+                // Fall through to NSE MCP Bhavcopy for daily candles if configured.
             }
+        }
 
-            var mins = interval == "1m" ? 1 : 5;
-            var intra = await _dhanRest.GetIntradayHistoricalAsync(
-                eq.SecurityId, "NSE_EQ", "EQUITY", mins,
-                now.UtcDateTime.AddDays(-Math.Clamp(lookbackDays, 1, 10)), now.UtcDateTime, ct);
-            return MapCandles(eq.SecurityId, symbol, interval, intra, TimeSpan.FromMinutes(mins));
-        }
-        catch
+        // Daily EOD fallback via official NSE Bhavcopy MCP (up to 5 years, unadjusted for splits/bonuses).
+        if (interval == "1d" && _nseMcp is { IsEnabled: true } && _nseMcpOpt.UseAsFallbackForDhan
+            && !symbol.Equals(_tradingOpt.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase))
         {
-            return [];
+            try
+            {
+                return await _nseMcp.GetStockHistoryAsync(symbol, lookbackDays, todayIst, ct);
+            }
+            catch
+            {
+                return [];
+            }
         }
+
+        return [];
     }
 
     public Task<OptionChainSnapshot?> GetLatestOptionChainAsync(string underlying, CancellationToken ct = default) =>

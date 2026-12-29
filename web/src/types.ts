@@ -287,6 +287,10 @@ export interface SignalItem {
   candleClosePosition?: number;
   atr5m?: number;
   proposalId?: string | null;
+  executePrice?: number;
+  stopLossPrice?: number;
+  targetPrice?: number;
+  riskRewardRatio?: number;
   recordedAtUtc: string;
 }
 

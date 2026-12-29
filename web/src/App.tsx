@@ -65,6 +65,7 @@ import { ScannersPage } from './pages/ScannersPage';
 import { IntelligencePage } from './pages/IntelligencePage';
 import { WatchlistsBacktestPage } from './pages/WatchlistsBacktestPage';
 import { ProvidersAdminPage } from './pages/ProvidersAdminPage';
+import { NseMcpPage } from './pages/NseMcpPage';
 
 type TabId =
   | 'overview'
@@ -75,6 +76,7 @@ type TabId =
   | 'orders'
   | 'health'
   | 'ume-market'
+  | 'ume-nse-mcp'
   | 'ume-scanners'
   | 'ume-intel'
   | 'ume-watchlists'
@@ -92,6 +94,7 @@ const TRADING_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = 
 
 const UME_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'ume-market', label: 'Market Hub & SMC', icon: <BarChart3 size={16} /> },
+  { id: 'ume-nse-mcp', label: 'NSE MCP & Bhavcopy', icon: <Database size={16} /> },
   { id: 'ume-scanners', label: 'Scanners (12)', icon: <Radar size={16} /> },
   { id: 'ume-intel', label: 'News & Macro', icon: <Globe size={16} /> },
   { id: 'ume-watchlists', label: 'Watchlists & Backtest', icon: <Trophy size={16} /> },
@@ -105,8 +108,9 @@ const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   performance: { title: 'Strategy & Trade Performance Evaluation', subtitle: 'Recorded signal gate funnel, net P&L, R-multiples, MFE/MAE, drawdown & expectancy' },
   market: { title: 'Futures Chart & Option Chain', subtitle: 'Candlesticks with VWAP/EMA/BB/KC overlays, RVOL meter & OI analytics' },
   orders: { title: 'Orders & Strategy Signals', subtitle: 'Broker order book, PostgreSQL audit log & full signal gate audit trail' },
-  health: { title: 'System Health & Configuration', subtitle: 'All 8 dependency checks, probe latencies, funds & masked runtime config' },
+  health: { title: 'System Health & Configuration', subtitle: 'All 9 dependency checks, probe latencies, funds & masked runtime config' },
   'ume-market': { title: 'Market Hub, Breadth, Volume Profile & SMC', subtitle: 'NSE trading calendar, DMA participation, POC/VAH/VAL, SMC outputs & OI movers' },
+  'ume-nse-mcp': { title: 'Official NSE MCP & Bhavcopy Data', subtitle: 'Free mcp.nseindia.in EOD bhavcopy history, breadth, corporate actions, delayed quotes & tool discovery' },
   'ume-scanners': { title: 'Universal Market Scanners (12)', subtitle: 'Independent, versioned scanners with freshness gating & Central Risk Engine (recommendations only)' },
   'ume-intel': { title: 'News, Macro & Geopolitical Intelligence', subtitle: 'Automated official RBI/SEBI RSS, licensed news API, ECB FX, FRED macro & sentiment heatmap' },
   'ume-watchlists': { title: 'Watchlists, Accuracy & Backtesting', subtitle: 'Unified risk calculator, direction-adjusted returns & no-look-ahead-bias backtests' },
@@ -851,6 +855,10 @@ export function App() {
               symbolAnalytics={symAnalyticsQuery.data}
               nowMs={nowMs}
             />
+          )}
+
+          {tab === 'ume-nse-mcp' && (
+            <NseMcpPage nowMs={nowMs} onToast={pushToast} />
           )}
 
           {tab === 'ume-scanners' && (

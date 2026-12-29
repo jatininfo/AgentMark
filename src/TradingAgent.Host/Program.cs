@@ -189,21 +189,27 @@ builder.Services.AddSingleton<IStrategy>(sp =>
         secId => scripMaster.GetBySecurityId(secId)?.UnderlyingSymbol ?? tradingOpt.PrimaryUnderlying);
 });
 
-// Execution & Risk.
+// Execution & Risk (runtime-switchable Paper vs. Live routing — Paper NEVER dispatches broker orders).
+builder.Services.AddSingleton<IExecutionSettingsService>(sp =>
+{
+    var mux = sp.GetRequiredService<StackExchange.Redis.IConnectionMultiplexer>();
+    const string key = "agentmark:execution_settings";
+    return new ExecutionSettingsService(
+        sp.GetRequiredService<IOptions<TradingOptions>>(),
+        sp.GetRequiredService<IClock>(),
+        sp.GetRequiredService<ILogger<ExecutionSettingsService>>(),
+        async _ => (string?)await mux.GetDatabase().StringGetAsync(key),
+        async (json, _) => await mux.GetDatabase().StringSetAsync(key, json));
+});
 builder.Services.AddSingleton<PositionSizingService>();
 builder.Services.AddSingleton<IDynamicStrikeSelector, DynamicStrikeSelector>();
 builder.Services.AddSingleton<PaperExecutionAdapter>();
 builder.Services.AddSingleton<DhanLiveExecutionAdapter>();
-builder.Services.AddSingleton<IExecutionAdapter>(sp =>
-{
-    var mode = sp.GetRequiredService<IOptions<TradingOptions>>().Value.ExecutionMode;
-    return mode == ExecutionMode.Live
-        ? sp.GetRequiredService<DhanLiveExecutionAdapter>()
-        : sp.GetRequiredService<PaperExecutionAdapter>();
-});
+builder.Services.AddSingleton<IExecutionAdapter, DynamicExecutionAdapter>();
 builder.Services.AddSingleton<IPositionMonitor, AdaptivePositionMonitor>();
 builder.Services.AddSingleton<IPreTradeRiskGate, PreTradeRiskGate>();
 builder.Services.AddSingleton<IProposalOrchestrator, ProposalOrchestrator>();
+builder.Services.AddSingleton<IScannerSignalExecutor, ScannerSignalExecutor>();
 builder.Services.AddSingleton<IKillSwitchService, KillSwitchService>();
 
 // AI Agent (Microsoft Semantic Kernel).
@@ -232,6 +238,7 @@ builder.Services.AddHostedService<StartupNotificationWorker>();
 
 // Universal Market Intelligence Engine (additive modular monolith extension)
 builder.Services.Configure<UniversalEngineOptions>(builder.Configuration.GetSection(UniversalEngineOptions.SectionName));
+builder.Services.Configure<NseMcpOptions>(builder.Configuration.GetSection(NseMcpOptions.SectionName));
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<IMarketRealtimePublisher, SignalRRealtimePublisher>();
 builder.Services.AddSingleton<ITradingCalendar, NseTradingCalendar>();
@@ -242,6 +249,16 @@ builder.Services.AddSingleton<IUniversalRepository, PostgresUniversalRepository>
 builder.Services.AddHttpClient("UmeRssClient", c => c.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddHttpClient("UmeNewsApiClient", c => c.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddHttpClient("UmeMacroClient", c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddHttpClient("NseMcpClient", c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(30);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("AgentMark/1.0 (+NSE-MCP-Client)");
+});
+builder.Services.AddSingleton<INseMcpClient>(sp => new NseMcpClient(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("NseMcpClient"),
+    sp.GetRequiredService<IOptions<NseMcpOptions>>(),
+    sp.GetRequiredService<IClock>(),
+    sp.GetRequiredService<ILogger<NseMcpClient>>()));
 
 builder.Services.AddSingleton<RssNewsProvider>(sp => new RssNewsProvider(
     sp.GetRequiredService<IHttpClientFactory>().CreateClient("UmeRssClient"),
@@ -268,6 +285,8 @@ builder.Services.AddSingleton<ProviderRegistry>(sp =>
 {
     var dhan = sp.GetRequiredService<IOptions<DhanOptions>>().Value;
     var ume = sp.GetRequiredService<IOptions<UniversalEngineOptions>>().Value;
+    var nseOpt = sp.GetRequiredService<IOptions<NseMcpOptions>>().Value;
+    var nseMcp = sp.GetRequiredService<INseMcpClient>();
     var dhanRest = sp.GetRequiredService<IDhanRestClient>();
     var reg = new ProviderRegistry(sp.GetRequiredService<IClock>());
     reg.Register("DHAN_HQ", "DhanHQ v2 API", "MarketData", 1, true,
@@ -275,6 +294,16 @@ builder.Services.AddSingleton<ProviderRegistry>(sp =>
         dhan.DataRateLimitPerSecond, "env:DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN",
         !string.IsNullOrWhiteSpace(dhan.ClientId) && !string.IsNullOrWhiteSpace(dhan.AccessToken),
         async ct => { var ok = await dhanRest.CheckProfileHealthAsync(ct); return (ok, ok ? "GET /v2/profile OK" : "DhanHQ profile health failed"); });
+    reg.Register("NSE_MCP_BHAVCOPY", "NSE Official Bhavcopy MCP", "MarketData", 2, false,
+        ["BhavcopyEOD", "DailyCandles", "MarketBreadth", "MarketMood", "52WeekHighLow", "CorporateActions", "IndexSnapshot"],
+        2, "public:mcp.nseindia.in/bhavcopy/cm/mcp",
+        nseOpt.Enabled,
+        async ct => { var r = await nseMcp.CheckHealthAsync(ct); return (r.Bhavcopy.Healthy, r.Bhavcopy.Healthy ? $"{r.Bhavcopy.ToolCount} tools ready" : (r.Bhavcopy.Error ?? "Unavailable")); });
+    reg.Register("NSE_MCP_LIVE", "NSE Official CM Live MCP", "MarketData", 3, false,
+        ["DelayedQuotes", "LiveIndices", "TopMovers"],
+        2, "public:mcp.nseindia.in/cmmkt/mcp",
+        nseOpt.Enabled,
+        async ct => { var r = await nseMcp.CheckHealthAsync(ct); return (r.MarketLive.Healthy, r.MarketLive.Healthy ? $"{r.MarketLive.ToolCount} tools ready" : (r.MarketLive.Error ?? "Unavailable")); });
     reg.Register("OFFICIAL_RSS", "Official Public RSS (RBI / SEBI)", "News", 1, true,
         ["NewsHeadlines", "RegulatoryReleases", "MacroEvents"], 1, "public:rss-feeds", ume.RssFeeds.Length > 0);
     reg.Register("NEWS_API", "Licensed News API", "News", 2, false,
@@ -415,7 +444,18 @@ app.MapPost("/resume", async (IKillSwitchService killSwitch, CancellationToken c
 
 app.MapDashboardEndpoints();
 app.MapUniversalEngineEndpoints();
+app.MapNseMcpEndpoints();
 app.MapHub<MarketHub>("/hubs/market");
+
+// Restore runtime execution settings persisted in Redis (if any).
+try
+{
+    await app.Services.GetRequiredService<IExecutionSettingsService>().LoadAsync();
+}
+catch (Exception ex)
+{
+    app.Logger.LogWarning(ex, "Skipped loading persisted execution settings from Redis");
+}
 
 var telegramWebhookPath = app.Services.GetRequiredService<IOptions<TelegramOptions>>().Value.WebhookPath;
 app.MapPost(telegramWebhookPath, async (
@@ -475,9 +515,16 @@ static void ApplyEnvOverrides(ConfigurationManager config)
         ["ALPHA_VANTAGE_API_KEY"] = "UniversalEngine:AlphaVantageApiKey",
         ["TWELVE_DATA_API_KEY"] = "UniversalEngine:TwelveDataApiKey",
         ["AUTO_EXECUTE_IN_PAPER_MODE"] = "Trading:AutoExecuteInPaperMode",
+        ["AUTO_EXECUTE_IN_LIVE_MODE"] = "Trading:AutoExecuteInLiveMode",
+        ["AUTO_EXECUTE_SCANNER_SIGNALS"] = "Trading:AutoExecuteScannerSignals",
         ["NOTIFY_TELEGRAM_ON_ALL_SIGNALS"] = "Trading:NotifyTelegramOnAllSignals",
         ["NOTIFY_TELEGRAM_ON_SCANNER_SIGNALS"] = "UniversalEngine:NotifyTelegramOnScannerSignals",
-        ["SCANNER_TELEGRAM_COOLDOWN_SECONDS"] = "UniversalEngine:ScannerTelegramCooldownSeconds"
+        ["SCANNER_TELEGRAM_COOLDOWN_SECONDS"] = "UniversalEngine:ScannerTelegramCooldownSeconds",
+        ["NSE_MCP_ENABLED"] = "NseMcp:Enabled",
+        ["NSE_MCP_BHAVCOPY_URL"] = "NseMcp:BhavcopyEndpoint",
+        ["NSE_MCP_LIVE_URL"] = "NseMcp:MarketLiveEndpoint",
+        ["NSE_MCP_USE_AS_FALLBACK"] = "NseMcp:UseAsFallbackForDhan",
+        ["NSE_MCP_TIMEOUT_SECONDS"] = "NseMcp:TimeoutSeconds"
     };
 
     var overrides = new Dictionary<string, string?>();

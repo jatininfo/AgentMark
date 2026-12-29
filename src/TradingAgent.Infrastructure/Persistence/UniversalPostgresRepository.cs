@@ -137,6 +137,10 @@ public static class UniversalSchemaBootstrapper
             ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "CandleClosePosition" numeric NOT NULL DEFAULT 0;
             ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "Atr5m" numeric NOT NULL DEFAULT 0;
             ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "ProposalId" uuid NULL;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "ExecutePrice" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "StopLossPrice" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "TargetPrice" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS strategy_signal_logs ADD COLUMN IF NOT EXISTS "RiskRewardRatio" numeric NOT NULL DEFAULT 0;
             CREATE INDEX IF NOT EXISTS "IX_strategy_signal_logs_StrategyName_RecordedAtUtc" ON strategy_signal_logs ("StrategyName", "RecordedAtUtc");
             CREATE INDEX IF NOT EXISTS "IX_strategy_signal_logs_GateStage" ON strategy_signal_logs ("GateStage");
 

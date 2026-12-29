@@ -26,6 +26,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
     private readonly IMarketFeedSubscriptionManager _subscriptionManager;
     private readonly TradingOptions _tradingOptions;
     private readonly TelegramOptions _telegramOptions;
+    private readonly IExecutionSettingsService? _executionSettings;
     private readonly IClock _clock;
     private readonly ILogger<ProposalOrchestrator> _logger;
 
@@ -47,7 +48,8 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         IOptions<TradingOptions> tradingOptions,
         IOptions<TelegramOptions> telegramOptions,
         IClock clock,
-        ILogger<ProposalOrchestrator> logger)
+        ILogger<ProposalOrchestrator> logger,
+        IExecutionSettingsService? executionSettings = null)
     {
         _dhanRestClient = dhanRestClient;
         _scripMaster = scripMaster;
@@ -65,23 +67,35 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         _subscriptionManager = subscriptionManager;
         _tradingOptions = tradingOptions.Value;
         _telegramOptions = telegramOptions.Value;
+        _executionSettings = executionSettings;
         _clock = clock;
         _logger = logger;
     }
+
+    private ExecutionMode ActiveMode => _executionSettings?.Current.ExecutionMode ?? _tradingOptions.ExecutionMode;
+    private bool AutoPaperEnabled => _executionSettings?.Current.AutoExecuteInPaperMode ?? _tradingOptions.AutoExecuteInPaperMode;
+    private bool AutoLiveEnabled => _executionSettings?.Current.AutoExecuteInLiveMode ?? _tradingOptions.AutoExecuteInLiveMode;
+    private bool NotifyAllSignals => _executionSettings?.Current.NotifyTelegramOnAllSignals ?? _tradingOptions.NotifyTelegramOnAllSignals;
 
     public async Task HandleSignalAsync(SignalEvent signal, CancellationToken ct = default)
     {
         var nowUtc = _clock.UtcNow;
         var todayIst = IstTime.TodayIst(nowUtc);
+        var mode = ActiveMode;
 
-        if (_tradingOptions.NotifyTelegramOnAllSignals)
+        var futRisk = Math.Abs(signal.FuturesPrice - signal.StructuralSlFutures);
+        var futTarget = signal.Direction == TradeDirection.LongCE
+            ? signal.FuturesPrice + (futRisk * 2.0m)
+            : signal.FuturesPrice - (futRisk * 2.0m);
+
+        if (NotifyAllSignals)
         {
             var istStr = IstTime.ToIst(nowUtc).ToString("HH:mm:ss");
             await _telegram.SendAlertAsync(
-                $"📡 SIGNAL TRIGGERED [{_tradingOptions.ExecutionMode}] — {signal.StrategyName}\n" +
+                $"📡 SIGNAL TRIGGERED [{mode}] — {signal.StrategyName}\n" +
                 $"Underlying: {signal.Underlying} | Direction: {signal.Direction}\n" +
-                $"Futures: ₹{signal.FuturesPrice:0.00} | Struct SL: ₹{signal.StructuralSlFutures:0.00} | VWAP: ₹{signal.SessionVwap:0.00}\n" +
-                $"RVOL: {signal.Rvol:0.00}x | VIX: {signal.IndiaVix:0.00} ({signal.Vix5DaySlope:+0.00;-0.00;0.00})\n" +
+                $"Futures Execute: ₹{signal.FuturesPrice:0.00} | Target (2R): ₹{futTarget:0.00} | SL: ₹{signal.StructuralSlFutures:0.00}\n" +
+                $"VWAP: ₹{signal.SessionVwap:0.00} | RVOL: {signal.Rvol:0.00}x | VIX: {signal.IndiaVix:0.00} ({signal.Vix5DaySlope:+0.00;-0.00;0.00})\n" +
                 $"OI: {signal.OiCatalystReason}\n" +
                 $"Time: {istStr} IST",
                 ct);
@@ -158,7 +172,9 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             nowUtc.AddSeconds(_tradingOptions.ProposalTtlSeconds));
 
         await _proposalRepo.CreateAsync(proposal, ct);
-        await LogSignalOutcomeAsync(signal, true, "PASSED", $"Selected {contract.TradingSymbol} ({contract.Regime})", proposal.ProposalId, ct);
+        await LogSignalOutcomeAsync(
+            signal, true, "PASSED", $"Selected {contract.TradingSymbol} ({contract.Regime})",
+            proposal.ProposalId, entryPrice, hardSlPrice, target1Price, contract.TargetOneRrRatio, ct);
 
         // Subscribe live feed to selected option contract for slippage checks & position monitoring.
         await _subscriptionManager.SubscribeAsync([(DhanExchangeSegment.NseFno, contract.SecurityId)], requestCode: 21, ct);
@@ -179,22 +195,32 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         var msgId = await _telegram.SendTradeProposalAsync(proposal, availableMargin, dailyPnl, ct);
         await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Notified, telegramMessageId: msgId, ct: ct);
 
-        // Strictly PAPER mode ONLY: auto-enter simulated trade so live MTM & realized P&L are calculated automatically.
-        if (_tradingOptions.ExecutionMode == ExecutionMode.Paper
-            && _executionAdapter.Mode == ExecutionMode.Paper
-            && _tradingOptions.AutoExecuteInPaperMode)
+        // Setting-driven auto-execution:
+        // - PAPER mode: executes via PaperExecutionAdapter ONLY (NEVER sends broker orders) when AutoExecuteInPaperMode = true.
+        // - LIVE mode: executes via DhanLiveExecutionAdapter (full PreTradeRiskGate) ONLY when AutoExecuteInLiveMode = true.
+        var shouldAutoExecutePaper = mode == ExecutionMode.Paper
+                                     && _executionAdapter.Mode == ExecutionMode.Paper
+                                     && AutoPaperEnabled;
+        var shouldAutoExecuteLive = mode == ExecutionMode.Live
+                                    && _executionAdapter.Mode == ExecutionMode.Live
+                                    && AutoLiveEnabled;
+
+        if (shouldAutoExecutePaper || shouldAutoExecuteLive)
         {
+            var tag = shouldAutoExecuteLive ? "LIVE AUTO-EXECUTED" : "PAPER AUTO-TRACKING";
             _logger.LogInformation(
-                "[PAPER] Auto-executing proposal {ProposalId} ({Symbol}, {Qty} qty, est T1 profit ₹{EstProfit:0.00})",
-                proposal.ProposalId, contract.TradingSymbol, qty, projectedT1Profit);
+                "[{Tag}] Auto-executing proposal {ProposalId} ({Symbol}, {Qty} qty, Entry ₹{Entry:0.00}, SL ₹{Sl:0.00}, T1 ₹{T1:0.00}, est T1 profit ₹{EstProfit:0.00})",
+                tag, proposal.ProposalId, contract.TradingSymbol, qty, entryPrice, hardSlPrice, target1Price, projectedT1Profit);
 
             await HandleUserDecisionAsync(proposal.ProposalId, approved: true, halfQuantity: false, _telegramOptions.OwnerChatId, ct);
 
             await _telegram.SendAlertAsync(
-                $"🤖 [PAPER AUTO-TRACKING] {contract.TradingSymbol}\n" +
-                $"Qty: {qty} ({contract.RecommendedLots}L) @ ~₹{entryPrice:0.00}\n" +
-                $"Hard SL: ₹{hardSlPrice:0.00} (Risk: -₹{maxRisk:0.00}) | T1: ₹{target1Price:0.00} (Est Profit: +₹{projectedT1Profit:0.00})\n" +
-                $"Live MTM & Realized P&L will update on ticks, SL/T1/9-EMA exit, and 15:15 EOD square-off.",
+                $"🤖 [{tag}] {contract.TradingSymbol}\n" +
+                $"Qty: {qty} ({contract.RecommendedLots}L) | Execute: ~₹{entryPrice:0.00}\n" +
+                $"Hard SL: ₹{hardSlPrice:0.00} (Risk: -₹{maxRisk:0.00}) | Target 1: ₹{target1Price:0.00} (Est Profit: +₹{projectedT1Profit:0.00})\n" +
+                (shouldAutoExecuteLive
+                    ? "Order submitted to DhanHQ after PreTradeRiskGate passed. Live MTM & P&L tracking active."
+                    : "Simulated order only (NOT sent to broker). Live MTM, realized P&L & statistics tracking active."),
                 ct);
         }
     }
@@ -356,8 +382,12 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
 
     private async Task LogAndNotifySkippedAsync(SignalEvent signal, string gateStage, string reason, CancellationToken ct)
     {
-        await LogSignalOutcomeAsync(signal, false, gateStage, reason, null, ct);
-        if (_tradingOptions.NotifyTelegramOnAllSignals)
+        var futRisk = Math.Abs(signal.FuturesPrice - signal.StructuralSlFutures);
+        var futTarget = signal.Direction == TradeDirection.LongCE
+            ? signal.FuturesPrice + (futRisk * 2.0m)
+            : signal.FuturesPrice - (futRisk * 2.0m);
+        await LogSignalOutcomeAsync(signal, false, gateStage, reason, null, signal.FuturesPrice, signal.StructuralSlFutures, futTarget, futRisk > 0m ? 2.0m : 0m, ct);
+        if (NotifyAllSignals)
         {
             await _telegram.SendAlertAsync(
                 $"ℹ️ Signal Skipped ({signal.Underlying} {signal.Direction} @ {gateStage}): {reason}",
@@ -365,7 +395,17 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         }
     }
 
-    private Task LogSignalOutcomeAsync(SignalEvent signal, bool passed, string gateStage, string reason, Guid? proposalId, CancellationToken ct) =>
+    private Task LogSignalOutcomeAsync(
+        SignalEvent signal,
+        bool passed,
+        string gateStage,
+        string reason,
+        Guid? proposalId,
+        decimal executePrice,
+        decimal stopLossPrice,
+        decimal targetPrice,
+        decimal riskRewardRatio,
+        CancellationToken ct) =>
         _signalLogRepo.AddAsync(new StrategySignalLogRecord(
             Guid.NewGuid(),
             signal.SignalId,
@@ -380,11 +420,15 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             reason,
             _clock.UtcNow,
             gateStage,
-            _tradingOptions.ExecutionMode.ToString().ToUpperInvariant(),
+            ActiveMode.ToString().ToUpperInvariant(),
             signal.SessionVwap,
             signal.Ema20,
             signal.SqueezeBarsCount,
             signal.CandleClosePosition,
             signal.Atr5m,
-            proposalId), ct);
+            proposalId,
+            Math.Round(executePrice, 2),
+            Math.Round(stopLossPrice, 2),
+            Math.Round(targetPrice, 2),
+            Math.Round(riskRewardRatio, 2)), ct);
 }

@@ -261,7 +261,7 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
                     <th>Strategy / Underlying</th>
                     <th>Dir</th>
                     <th>Gate</th>
-                    <th className="num">Price</th>
+                    <th className="num">Execute / SL / Target (R:R)</th>
                     <th className="num">RVOL</th>
                     <th className="num">VIX (5D)</th>
                     {isFullscreen && <th className="num">VWAP / EMA20 / Sqz</th>}
@@ -271,7 +271,10 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
                   </tr>
                 </thead>
                 <tbody>
-                  {signalItems.map((s) => (
+                  {signalItems.map((s) => {
+                    const execPx = s.executePrice && s.executePrice > 0 ? s.executePrice : s.futuresPrice;
+                    const hasLevels = Boolean((s.stopLossPrice && s.stopLossPrice > 0) || (s.targetPrice && s.targetPrice > 0));
+                    return (
                     <tr key={s.logId}>
                       <td>
                         <div className="mono" style={{ color: 'var(--text-primary)' }}>{s.underlying}</div>
@@ -279,7 +282,17 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
                       </td>
                       <td><span className={`badge ${s.direction === 'LongCE' ? 'green' : 'red'}`}>{s.direction}</span></td>
                       <td><span className={`badge ${s.gateStage === 'PASSED' ? 'green' : s.gateStage === 'SCANNER' ? 'blue' : 'amber'}`}>{s.gateStage ?? 'SIGNAL'}</span></td>
-                      <td className="num mono">₹{formatPrice(s.futuresPrice)}</td>
+                      <td className="num mono" style={{ fontSize: 11.5 }}>
+                        <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>₹{formatPrice(execPx)}</span>
+                        {hasLevels && (
+                          <div style={{ fontSize: 10.5 }}>
+                            <span className="neg">SL ₹{formatPrice(s.stopLossPrice)}</span>
+                            {' · '}
+                            <span className="pos">T ₹{formatPrice(s.targetPrice)}</span>
+                            {s.riskRewardRatio ? <span className="muted"> ({`1:${s.riskRewardRatio.toFixed(1)}`})</span> : null}
+                          </div>
+                        )}
+                      </td>
                       <td className={`num mono ${s.rvol >= 2.2 ? 'pos' : s.rvol >= 1.8 ? 'warn' : ''}`}>{s.rvol.toFixed(2)}x</td>
                       <td className="num mono">{s.vix.toFixed(2)} ({s.vix5DaySlope >= 0 ? '+' : ''}{s.vix5DaySlope.toFixed(2)})</td>
                       {isFullscreen && (
@@ -291,7 +304,8 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
                       <td style={{ maxWidth: 320 }}>{s.outcomeReason}</td>
                       <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(s.recordedAtUtc)}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

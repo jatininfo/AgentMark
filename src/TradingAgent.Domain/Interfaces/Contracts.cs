@@ -205,3 +205,24 @@ public interface IKillSwitchService
     Task ExecuteKillSwitchAsync(string reason, CancellationToken ct = default);
     Task ResumeAsync(CancellationToken ct = default);
 }
+
+public sealed record ExecutionSettingsSnapshot(
+    ExecutionMode ExecutionMode,
+    bool AutoExecuteInPaperMode,
+    bool AutoExecuteInLiveMode,
+    bool AutoExecuteScannerSignals,
+    bool NotifyTelegramOnAllSignals,
+    DateTime UpdatedAtUtc);
+
+public interface IExecutionSettingsService
+{
+    ExecutionSettingsSnapshot Current { get; }
+    Task<ExecutionSettingsSnapshot> LoadAsync(CancellationToken ct = default);
+    Task<ExecutionSettingsSnapshot> UpdateAsync(
+        ExecutionMode? executionMode = null,
+        bool? autoExecuteInPaperMode = null,
+        bool? autoExecuteInLiveMode = null,
+        bool? autoExecuteScannerSignals = null,
+        bool? notifyTelegramOnAllSignals = null,
+        CancellationToken ct = default);
+}

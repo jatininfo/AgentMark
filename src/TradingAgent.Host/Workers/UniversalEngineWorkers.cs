@@ -23,6 +23,8 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
     private readonly IUniversalRepository _repo;
     private readonly IMarketRealtimePublisher _publisher;
     private readonly UniversalEngineOptions _options;
+    private readonly INseMcpClient? _nseMcp;
+    private readonly NseMcpOptions _nseMcpOptions;
     private readonly IClock _clock;
     private readonly ILogger<UniversalEngineSchedulerWorker> _logger;
 
@@ -32,6 +34,8 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
     private DateTimeOffset _lastLiveScan = DateTimeOffset.MinValue;
     private DateOnly? _lastPreMarketDate;
     private DateOnly? _lastEodDate;
+    private DateOnly? _lastBhavcopySyncDate;
+    private bool _initialBreadthSynced;
 
     public UniversalEngineSchedulerWorker(
         IEnumerable<INewsProvider> newsProviders,
@@ -43,7 +47,9 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
         IMarketRealtimePublisher publisher,
         IOptions<UniversalEngineOptions> options,
         IClock clock,
-        ILogger<UniversalEngineSchedulerWorker> logger)
+        ILogger<UniversalEngineSchedulerWorker> logger,
+        INseMcpClient? nseMcp = null,
+        IOptions<NseMcpOptions>? nseMcpOptions = null)
     {
         _newsProviders = newsProviders;
         _macroProvider = macroProvider;
@@ -53,6 +59,8 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
         _repo = repo;
         _publisher = publisher;
         _options = options.Value;
+        _nseMcp = nseMcp;
+        _nseMcpOptions = nseMcpOptions?.Value ?? new NseMcpOptions();
         _clock = clock;
         _logger = logger;
     }
@@ -91,6 +99,16 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
                     _lastMacroPoll = now;
                 }
 
+                if (!_initialBreadthSynced && _nseMcp is { IsEnabled: true })
+                {
+                    _initialBreadthSynced = true;
+                    var existing = await _repo.GetLatestBreadthAsync(stoppingToken);
+                    if (existing is null)
+                    {
+                        await SyncBhavcopyBreadthAsync(null, stoppingToken);
+                    }
+                }
+
                 if (_calendar.IsTradingDay(todayIst))
                 {
                     if (timeIst >= new TimeOnly(8, 45) && timeIst < new TimeOnly(9, 15) && _lastPreMarketDate != todayIst)
@@ -113,6 +131,12 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
                         await _orchestrator.RunScannerAsync("PERFORMANCE", "scheduled", todayIst, stoppingToken);
                         _lastEodDate = todayIst;
                     }
+
+                    if (_nseMcp is { IsEnabled: true } && timeIst >= _nseMcpOptions.BhavcopySyncTimeIst && _lastBhavcopySyncDate != todayIst)
+                    {
+                        await SyncBhavcopyBreadthAsync(todayIst, stoppingToken);
+                        _lastBhavcopySyncDate = todayIst;
+                    }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -125,6 +149,27 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
             }
 
             await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+        }
+    }
+
+    private async Task SyncBhavcopyBreadthAsync(DateOnly? sessionDate, CancellationToken ct)
+    {
+        if (_nseMcp is null || !_nseMcp.IsEnabled) return;
+        try
+        {
+            var breadth = await _nseMcp.GetMarketBreadthAsync(sessionDate, ct);
+            if (breadth is not null)
+            {
+                await _repo.SaveBreadthSnapshotAsync(breadth, ct);
+                _providerRegistry.RecordSuccess("NSE_MCP_BHAVCOPY");
+                _logger.LogInformation("Synced NSE Bhavcopy market breadth for {Date}: A={Adv} D={Dec} Ratio={Ratio}",
+                    breadth.SessionDateIst, breadth.Advancers, breadth.Decliners, breadth.AdvanceDeclineRatio);
+            }
+        }
+        catch (Exception ex)
+        {
+            _providerRegistry.RecordError("NSE_MCP_BHAVCOPY", ex.Message);
+            _logger.LogWarning(ex, "NSE Bhavcopy market breadth sync failed");
         }
     }
 

@@ -95,6 +95,11 @@ public interface IScannerOrchestrator
     IReadOnlyList<Guid> GetActiveRunIds();
 }
 
+public interface IScannerSignalExecutor
+{
+    Task<int> ExecuteConfirmedCandidatesAsync(ScannerRunRecord run, CancellationToken ct = default);
+}
+
 public interface IMarketRealtimePublisher
 {
     Task PublishAsync(string group, string eventName, object payload, CancellationToken ct = default);

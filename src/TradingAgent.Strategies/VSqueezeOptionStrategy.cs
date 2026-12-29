@@ -62,7 +62,11 @@ public sealed class VSqueezeOptionStrategy : IStrategy
             decimal ema20 = 0m,
             int squeezeCount = 0,
             decimal closeRatio = 0m,
-            decimal atr5m = 0m) => new(
+            decimal atr5m = 0m,
+            decimal execPrice = 0m,
+            decimal slPrice = 0m,
+            decimal targetPrice = 0m,
+            decimal rr = 0m) => new(
                 Guid.NewGuid(),
                 signalId,
                 Name,
@@ -80,7 +84,11 @@ public sealed class VSqueezeOptionStrategy : IStrategy
                 Ema20: Math.Round(ema20, 2),
                 SqueezeBarsCount: squeezeCount,
                 CandleClosePosition: Math.Round(closeRatio, 3),
-                Atr5m: Math.Round(atr5m, 2));
+                Atr5m: Math.Round(atr5m, 2),
+                ExecutePrice: Math.Round(execPrice, 2),
+                StopLossPrice: Math.Round(slPrice, 2),
+                TargetPrice: Math.Round(targetPrice, 2),
+                RiskRewardRatio: Math.Round(rr, 2));
 
         // Gate 1: Active IST entry window.
         if (!_windowFilter.IsEntryAllowed(evaluatedAtUtc, out var windowReason))
@@ -266,12 +274,18 @@ public sealed class VSqueezeOptionStrategy : IStrategy
             "Signal emitted: {Direction} {Underlying} @ {Price} | SqueezeBars={Bars} | RVOL={Rvol} | CloseRatio={Ratio} | OI={OiReason}",
             signal.Direction, signal.Underlying, signal.FuturesPrice, signal.SqueezeBarsCount, signal.Rvol, signal.CandleClosePosition, signal.OiCatalystReason);
 
+        var futRisk = Math.Abs(signal.FuturesPrice - signal.StructuralSlFutures);
+        var futTarget = signal.Direction == TradeDirection.LongCE
+            ? signal.FuturesPrice + (futRisk * 2.0m)
+            : signal.FuturesPrice - (futRisk * 2.0m);
+
         return new StrategyEvaluationResult(signal, BuildLog(
             signal.SignalId,
             signal.Direction,
             true,
             "PASSED",
             $"All 6 gates passed | OI: {oiEval.Reason}",
-            rvol, ema20, squeezeCount, closeRatio, atr5m));
+            rvol, ema20, squeezeCount, closeRatio, atr5m,
+            signal.FuturesPrice, signal.StructuralSlFutures, futTarget, 2.0m));
     }
 }

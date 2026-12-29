@@ -201,6 +201,27 @@ export const PerformancePage: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* All Trade Statistics */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title"><Award size={14} className="info" /> All Trade Statistics ({modeFilter === 'all' ? 'PAPER + LIVE' : modeFilter})</h2>
+            <div className="card-subtitle">Complete breakdown of wins, losses, risk, streaks, proposal execution & unrealized MTM</div>
+          </div>
+          <TimestampBadge utc={data?.generatedAtUtc} nowMs={nowMs} />
+        </div>
+        <div className="kv-grid">
+          <div className="kv-item"><div className="kv-key">Total / Closed / Open</div><div className="kv-val">{overall?.totalTrades ?? 0} / {overall?.closedTrades ?? 0} / {overall?.openTrades ?? 0}</div></div>
+          <div className="kv-item"><div className="kv-key">Wins / Losses / BE</div><div className="kv-val"><span className="pos">{overall?.wins ?? 0}W</span> / <span className="neg">{overall?.losses ?? 0}L</span> / {overall?.breakeven ?? 0}BE</div></div>
+          <div className="kv-item"><div className="kv-key">Gross Profit / Loss</div><div className="kv-val"><span className="pos">{formatInr(overall?.grossProfitInr ?? 0)}</span> / <span className="neg">{formatInr(overall?.grossLossInr ?? 0)}</span></div></div>
+          <div className="kv-item"><div className="kv-key">Avg Win / Avg Loss</div><div className="kv-val"><span className="pos">{formatInr(overall?.avgWinInr ?? 0)}</span> / <span className="neg">{formatInr(overall?.avgLossInr ?? 0)}</span></div></div>
+          <div className="kv-item"><div className="kv-key">Best / Worst Trade</div><div className="kv-val"><span className="pos">{formatInr(overall?.bestTradeInr ?? 0, true)}</span> / <span className="neg">{formatInr(overall?.worstTradeInr ?? 0, true)}</span></div></div>
+          <div className="kv-item"><div className="kv-key">Unrealized Net MTM</div><div className={`kv-val ${(overall?.unrealizedNetPnlInr ?? 0) >= 0 ? 'pos' : 'neg'}`}>{formatInr(overall?.unrealizedNetPnlInr ?? 0, true)}</div></div>
+          <div className="kv-item"><div className="kv-key">Proposals (Fill / Rej / Exp)</div><div className="kv-val">{overall?.proposalsTotal ?? 0} ({overall?.proposalsFilled ?? 0} / {overall?.proposalsRejected ?? 0} / {overall?.proposalsExpired ?? 0})</div></div>
+          <div className="kv-item"><div className="kv-key">Risk-Aborted / Fill Rate</div><div className="kv-val">{overall?.proposalsRiskAborted ?? 0} · {overall?.proposalFillRatePct ?? 0}%</div></div>
+        </div>
+      </div>
+
       {/* Strategy-Level Scorecard */}
       <ExpandableCard
         title={<><Award size={14} className="info" /> Strategy-Level Performance Evaluation ({data?.byStrategy.length ?? 0})</>}
@@ -401,7 +422,10 @@ export const PerformancePage: React.FC<Props> = ({
                       </td>
                       <td><span className={`badge ${OUTCOME_BADGE[t.outcome] ?? ''}`}>{t.outcome}</span></td>
                       <td className="num mono">
-                        ₹{t.entryPrice.toFixed(1)} → ₹{(t.exitPrice ?? t.currentLtp).toFixed(1)}
+                        <div>₹{t.entryPrice.toFixed(1)} → ₹{(t.exitPrice ?? t.currentLtp).toFixed(1)}</div>
+                        <div style={{ fontSize: 10 }}>
+                          <span className="neg">SL ₹{t.hardSlPrice.toFixed(1)}</span> · <span className="pos">T ₹{t.target1Price.toFixed(1)}</span>
+                        </div>
                       </td>
                       <td className="num mono" style={{ fontSize: 11 }}>
                         {formatInr(t.grossPnlInr, true)} / {formatInr(t.estimatedCostInr)}

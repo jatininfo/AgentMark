@@ -15,6 +15,13 @@ namespace TradingAgent.Host.Endpoints;
 public sealed record ProposalDecisionRequest(string Action);
 public sealed record KillSwitchRequest(string? Reason = null);
 public sealed record LoginRequest(string Token);
+public sealed record UpdateExecutionSettingsRequest(
+    string? ExecutionMode = null,
+    bool? AutoExecuteInPaperMode = null,
+    bool? AutoExecuteInLiveMode = null,
+    bool? AutoExecuteScannerSignals = null,
+    bool? NotifyTelegramOnAllSignals = null,
+    string? ConfirmLivePhrase = null);
 
 public static class DashboardEndpoints
 {
@@ -477,6 +484,10 @@ public static class DashboardEndpoints
                     s.CandleClosePosition,
                     s.Atr5m,
                     s.ProposalId,
+                    s.ExecutePrice,
+                    s.StopLossPrice,
+                    s.TargetPrice,
+                    s.RiskRewardRatio,
                     s.RecordedAtUtc
                 }).ToList(),
                 summary = new
@@ -918,6 +929,8 @@ public static class DashboardEndpoints
                     tokenHealthCheckTimeIst = t.TokenHealthCheckTimeIst.ToString("HH:mm"),
                     hardSquareOffTimeIst = t.HardSquareOffTimeIst.ToString("HH:mm"),
                     t.AutoExecuteInPaperMode,
+                    t.AutoExecuteInLiveMode,
+                    t.AutoExecuteScannerSignals,
                     t.NotifyTelegramOnAllSignals
                 },
                 risk = new
@@ -1147,6 +1160,82 @@ public static class DashboardEndpoints
         {
             await killSwitch.ResumeAsync(ct);
             return Results.Ok(new { halted = false, generatedAtUtc = clock.UtcNow });
+        });
+
+        read.MapGet("/settings/execution", (IExecutionSettingsService settings, IClock clock) =>
+        {
+            var s = settings.Current;
+            return Results.Ok(new
+            {
+                executionMode = s.ExecutionMode.ToString().ToUpperInvariant(),
+                s.AutoExecuteInPaperMode,
+                s.AutoExecuteInLiveMode,
+                s.AutoExecuteScannerSignals,
+                s.NotifyTelegramOnAllSignals,
+                s.UpdatedAtUtc,
+                generatedAtUtc = clock.UtcNow
+            });
+        });
+
+        write.MapPut("/settings/execution", async (
+            UpdateExecutionSettingsRequest body,
+            IExecutionSettingsService settings,
+            ITelegramHitlService telegram,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            ExecutionMode? requestedMode = null;
+            if (!string.IsNullOrWhiteSpace(body.ExecutionMode))
+            {
+                if (!Enum.TryParse<ExecutionMode>(body.ExecutionMode.Trim(), ignoreCase: true, out var parsedMode))
+                {
+                    return Results.BadRequest(new { error = "executionMode must be PAPER or LIVE." });
+                }
+                requestedMode = parsedMode;
+            }
+
+            var current = settings.Current;
+            var turningOnLiveMode = requestedMode == ExecutionMode.Live && current.ExecutionMode != ExecutionMode.Live;
+            var turningOnLiveAuto = body.AutoExecuteInLiveMode == true && !current.AutoExecuteInLiveMode;
+
+            if ((turningOnLiveMode || turningOnLiveAuto)
+                && !string.Equals(body.ConfirmLivePhrase?.Trim(), "ENABLE LIVE", StringComparison.Ordinal))
+            {
+                return Results.BadRequest(new { error = "Confirmation phrase 'ENABLE LIVE' is required to enable LIVE execution or live auto-trading." });
+            }
+
+            var updated = await settings.UpdateAsync(
+                requestedMode,
+                body.AutoExecuteInPaperMode,
+                body.AutoExecuteInLiveMode,
+                body.AutoExecuteScannerSignals,
+                body.NotifyTelegramOnAllSignals,
+                ct);
+
+            try
+            {
+                await telegram.SendAlertAsync(
+                    $"⚙️ EXECUTION SETTINGS UPDATED\n" +
+                    $"Mode: {updated.ExecutionMode}\n" +
+                    $"Auto Paper: {updated.AutoExecuteInPaperMode} | Auto Live: {updated.AutoExecuteInLiveMode}\n" +
+                    $"Auto Scanner Signals: {updated.AutoExecuteScannerSignals} | Notify All: {updated.NotifyTelegramOnAllSignals}",
+                    ct);
+            }
+            catch
+            {
+                // Best-effort Telegram notification
+            }
+
+            return Results.Ok(new
+            {
+                executionMode = updated.ExecutionMode.ToString().ToUpperInvariant(),
+                updated.AutoExecuteInPaperMode,
+                updated.AutoExecuteInLiveMode,
+                updated.AutoExecuteScannerSignals,
+                updated.NotifyTelegramOnAllSignals,
+                updated.UpdatedAtUtc,
+                generatedAtUtc = clock.UtcNow
+            });
         });
 
         write.MapPost("/system/sync", async (

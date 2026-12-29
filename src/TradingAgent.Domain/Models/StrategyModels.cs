@@ -220,7 +220,11 @@ public sealed record StrategySignalLogRecord(
     int SqueezeBarsCount = 0,
     decimal CandleClosePosition = 0m,
     decimal Atr5m = 0m,
-    Guid? ProposalId = null);
+    Guid? ProposalId = null,
+    decimal ExecutePrice = 0m,
+    decimal StopLossPrice = 0m,
+    decimal TargetPrice = 0m,
+    decimal RiskRewardRatio = 0m);
 
 public sealed record StrategyEvaluationResult(
     SignalEvent? Signal,

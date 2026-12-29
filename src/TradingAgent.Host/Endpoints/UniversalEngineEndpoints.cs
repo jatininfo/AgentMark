@@ -106,12 +106,22 @@ public static class UniversalEngineEndpoints
             catch (Exception ex) { return Results.Ok(new { available = false, sectors = Array.Empty<object>(), error = ex.Message, generatedAtUtc = clock.UtcNow }); }
         });
 
-        read.MapGet("/market/movers", async (IScannerDataAccessor data, IClock clock, CancellationToken ct) =>
+        read.MapGet("/market/movers", async (IScannerDataAccessor data, INseMcpClient nseMcp, IClock clock, CancellationToken ct) =>
         {
             var quotes = await data.GetEquityQuotesAsync(ct);
             var gainers = quotes.OrderByDescending(q => q.ChangePct).Take(10).ToList();
             var losers = quotes.OrderBy(q => q.ChangePct).Take(10).ToList();
-            return Results.Ok(new { gainers, losers, totalQuotes = quotes.Count, generatedAtUtc = clock.UtcNow });
+            var source = "DhanHQ";
+
+            if (quotes.Count == 0 && nseMcp.IsEnabled)
+            {
+                var mcp = await nseMcp.GetTopMoversAsync("live", 10, null, ct);
+                gainers = mcp.Gainers.ToList();
+                losers = mcp.Losers.ToList();
+                source = mcp.Source == "live" ? "NSE_MCP_LIVE" : "NSE_MCP_BHAVCOPY";
+            }
+
+            return Results.Ok(new { gainers, losers, totalQuotes = quotes.Count, source, generatedAtUtc = clock.UtcNow });
         });
 
         read.MapGet("/market/data-health", (IProviderRegistry registry, ITradingCalendar calendar, IClock clock) =>

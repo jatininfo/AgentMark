@@ -69,6 +69,10 @@ public sealed class StrategySignalLogEntity
     public decimal CandleClosePosition { get; set; }
     public decimal Atr5m { get; set; }
     public Guid? ProposalId { get; set; }
+    public decimal ExecutePrice { get; set; }
+    public decimal StopLossPrice { get; set; }
+    public decimal TargetPrice { get; set; }
+    public decimal RiskRewardRatio { get; set; }
 }
 
 public sealed class PositionEntity

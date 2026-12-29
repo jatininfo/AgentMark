@@ -183,7 +183,11 @@ public sealed class PostgresStrategySignalLogRepository : IStrategySignalLogRepo
             SqueezeBarsCount = r.SqueezeBarsCount,
             CandleClosePosition = r.CandleClosePosition,
             Atr5m = r.Atr5m,
-            ProposalId = r.ProposalId
+            ProposalId = r.ProposalId,
+            ExecutePrice = r.ExecutePrice,
+            StopLossPrice = r.StopLossPrice,
+            TargetPrice = r.TargetPrice,
+            RiskRewardRatio = r.RiskRewardRatio
         });
         await db.SaveChangesAsync(ct);
     }
@@ -200,7 +204,7 @@ public sealed class PostgresStrategySignalLogRepository : IStrategySignalLogRepo
             e.FuturesPrice, e.Rvol, e.Vix, e.Vix5DaySlope, e.PassedFilters,
             e.OutcomeReason, e.RecordedAtUtc, e.GateStage, e.ExecutionMode,
             e.SessionVwap, e.Ema20, e.SqueezeBarsCount, e.CandleClosePosition,
-            e.Atr5m, e.ProposalId)).ToList();
+            e.Atr5m, e.ProposalId, e.ExecutePrice, e.StopLossPrice, e.TargetPrice, e.RiskRewardRatio)).ToList();
     }
 }
 
