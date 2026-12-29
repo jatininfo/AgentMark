@@ -17,8 +17,19 @@ docker compose config
 # Start only the infrastructure services (useful when running the .NET host from Visual Studio).
 docker compose up -d postgres redis
 
-# Build the application image and start the complete stack in the background.
-docker compose up --build -d
+# Build the application and dashboard images and start the complete stack in the background.
+docker compose up --build -d postgres redis trading-agent dashboard
+
+# Dashboard-only commands
+# Build the dashboard image without starting it.
+docker compose build dashboard
+
+# Start or redeploy only the dashboard after a dashboard source-code change.
+docker compose up -d --build --force-recreate dashboard
+
+# Follow dashboard logs and check its local health endpoint.
+docker compose logs -f dashboard
+Invoke-WebRequest http://localhost:3000/healthz | Select-Object -ExpandProperty Content
 
 # Rebuild without using Docker's build cache, then start the complete stack.
 docker compose build --no-cache trading-agent
@@ -26,6 +37,15 @@ docker compose up -d postgres redis trading-agent
 
 # Start or redeploy only the application after a source-code change.
 docker compose up -d --build --force-recreate trading-agent
+
+# Build and redeploy every project service after any source-code change.
+# This rebuilds trading-agent and dashboard, starts PostgreSQL and Redis, and
+# recreates the application containers with the latest images.
+docker compose build --pull trading-agent dashboard
+docker compose up -d --force-recreate postgres redis trading-agent dashboard
+
+# One-command build and deployment of the complete stack after any change.
+docker compose up -d --build --force-recreate --remove-orphans postgres redis trading-agent dashboard
 
 # Confirm container status and health-check state.
 docker compose ps
@@ -75,3 +95,5 @@ docker system prune
 # Application endpoints when using Docker Compose:
 #   http://localhost:8081/health
 #   http://localhost:8081/status
+#   http://localhost:3000/          (dashboard)
+#   http://localhost:3000/healthz   (dashboard health check)
