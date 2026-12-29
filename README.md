@@ -24,9 +24,12 @@ DhanTradingAgent.sln
 │   ├── TradingAgent.Agent/           # Microsoft Semantic Kernel + read-only plugins + 5s timeout/fallback
 │   ├── TradingAgent.Execution/       # DynamicStrikeSelector, PositionSizing, PreTradeRiskGate, AdaptivePositionMonitor,
 │   │                                 # PaperExecutionAdapter, DhanLiveExecutionAdapter, ProposalOrchestrator, KillSwitch
-│   ├── TradingAgent.Infrastructure/  # PostgreSQL DbContext/Repositories, RedisStateService, TelegramHitlService, Sweeper
-│   └── TradingAgent.Host/            # ASP.NET Core Host, /api/v1/* + SSE stream, Telegram Webhook, /kill, /status, /health
-├── web/                              # Open-source React 19 + TS + Vite + Lightweight Charts + Recharts dashboard (Nginx)
+│   ├── TradingAgent.Infrastructure/  # PostgreSQL DbContext/Repositories (+ additive ume_* tables), Redis, Telegram HITL
+│   ├── TradingAgent.Analytics/       # Shared TA (Skender), Volume Profile, SMC, Breadth, 52W Recovery & CentralRiskEngine
+│   ├── TradingAgent.Intelligence/    # Automated RBI/SEBI RSS, NewsAPI, ECB FX/FRED Macro, classifier & sentiment engine
+│   ├── TradingAgent.Scanners/        # IScanner framework, ScannerOrchestrator, 12 independent scanners & backtester
+│   └── TradingAgent.Host/            # ASP.NET Core Host, /api/v1/*, SSE + SignalR MarketHub, Telegram Webhook & workers
+├── web/                              # React 19 + TS + Vite + Lightweight Charts + Recharts + SignalR (11 pages, Nginx)
 └── tests/
     ├── TradingAgent.UnitTests/       # xUnit test suite covering hot path, strategy, strikes, risk gate, parsing & AI fallback
     └── TradingAgent.Backtest/        # Historical 5m Futures + Rolling Option replay CLI (with --demo mode)

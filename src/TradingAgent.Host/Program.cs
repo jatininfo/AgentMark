@@ -9,21 +9,27 @@ using Serilog.Formatting.Compact;
 using StackExchange.Redis;
 using Telegram.Bot.Types;
 using TradingAgent.Agent;
+using TradingAgent.Analytics;
 using TradingAgent.DhanClient;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
+using TradingAgent.Domain.Universal;
 using TradingAgent.Execution;
 using TradingAgent.Host.Endpoints;
+using TradingAgent.Host.Hubs;
 using TradingAgent.Host.Services;
 using TradingAgent.Host.Workers;
 using TradingAgent.Infrastructure.BackgroundJobs;
 using TradingAgent.Infrastructure.Persistence;
 using TradingAgent.Infrastructure.Redis;
 using TradingAgent.Infrastructure.Telegram;
+using TradingAgent.Intelligence;
 using TradingAgent.MarketData;
+using TradingAgent.MarketData.Universal;
+using TradingAgent.Scanners;
 using TradingAgent.Strategies;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -224,6 +230,83 @@ builder.Services.AddHostedService<StrategyExecutionWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MarketScheduleWorker>());
 builder.Services.AddHostedService<StartupNotificationWorker>();
 
+// Universal Market Intelligence Engine (additive modular monolith extension)
+builder.Services.Configure<UniversalEngineOptions>(builder.Configuration.GetSection(UniversalEngineOptions.SectionName));
+builder.Services.AddSignalR();
+builder.Services.AddSingleton<IMarketRealtimePublisher, SignalRRealtimePublisher>();
+builder.Services.AddSingleton<ITradingCalendar, NseTradingCalendar>();
+builder.Services.AddSingleton<IDataQualityService, DataQualityService>();
+builder.Services.AddSingleton<ICentralRiskEngine, CentralRiskEngine>();
+builder.Services.AddSingleton<IUniversalRepository, PostgresUniversalRepository>();
+
+builder.Services.AddHttpClient("UmeRssClient", c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddHttpClient("UmeNewsApiClient", c => c.Timeout = TimeSpan.FromSeconds(15));
+builder.Services.AddHttpClient("UmeMacroClient", c => c.Timeout = TimeSpan.FromSeconds(15));
+
+builder.Services.AddSingleton<RssNewsProvider>(sp => new RssNewsProvider(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("UmeRssClient"),
+    sp.GetRequiredService<IOptions<UniversalEngineOptions>>(),
+    sp.GetRequiredService<IClock>(),
+    sp.GetRequiredService<ILogger<RssNewsProvider>>()));
+builder.Services.AddSingleton<LicensedNewsApiProvider>(sp => new LicensedNewsApiProvider(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("UmeNewsApiClient"),
+    sp.GetRequiredService<IOptions<UniversalEngineOptions>>(),
+    sp.GetRequiredService<IClock>(),
+    sp.GetRequiredService<ILogger<LicensedNewsApiProvider>>()));
+builder.Services.AddSingleton<INewsProvider>(sp => sp.GetRequiredService<RssNewsProvider>());
+builder.Services.AddSingleton<INewsProvider>(sp => sp.GetRequiredService<LicensedNewsApiProvider>());
+
+builder.Services.AddSingleton<IMacroDataProvider>(sp => new AutomatedMacroProvider(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("UmeMacroClient"),
+    sp.GetRequiredService<IOptions<UniversalEngineOptions>>(),
+    sp.GetRequiredService<IClock>(),
+    sp.GetRequiredService<ILogger<AutomatedMacroProvider>>()));
+builder.Services.AddSingleton<IFundamentalsProvider, UnconfiguredFundamentalsProvider>();
+builder.Services.AddSingleton<IFiiDiiProvider, UnconfiguredFiiDiiProvider>();
+
+builder.Services.AddSingleton<ProviderRegistry>(sp =>
+{
+    var dhan = sp.GetRequiredService<IOptions<DhanOptions>>().Value;
+    var ume = sp.GetRequiredService<IOptions<UniversalEngineOptions>>().Value;
+    var dhanRest = sp.GetRequiredService<IDhanRestClient>();
+    var reg = new ProviderRegistry(sp.GetRequiredService<IClock>());
+    reg.Register("DHAN_HQ", "DhanHQ v2 API", "MarketData", 1, true,
+        ["LiveQuotes", "IntradayCandles", "DailyCandles", "OptionChain", "IndiaVix", "InstrumentMaster"],
+        dhan.DataRateLimitPerSecond, "env:DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN",
+        !string.IsNullOrWhiteSpace(dhan.ClientId) && !string.IsNullOrWhiteSpace(dhan.AccessToken),
+        async ct => { var ok = await dhanRest.CheckProfileHealthAsync(ct); return (ok, ok ? "GET /v2/profile OK" : "DhanHQ profile health failed"); });
+    reg.Register("OFFICIAL_RSS", "Official Public RSS (RBI / SEBI)", "News", 1, true,
+        ["NewsHeadlines", "RegulatoryReleases", "MacroEvents"], 1, "public:rss-feeds", ume.RssFeeds.Length > 0);
+    reg.Register("NEWS_API", "Licensed News API", "News", 2, false,
+        ["GlobalNews", "GeopoliticalEvents"], 1, "env:NEWS_API_KEY", !string.IsNullOrWhiteSpace(ume.NewsApiKey));
+    reg.Register("AUTO_MACRO", "ECB Official FX + FRED Macro", "Macro", 1, true,
+        ["UsdInr", "BrentCrude", "WtiCrude", "Us10YearYield"], 1, "public:ecb + env:FRED_API_KEY",
+        ume.EnableEcbFxFeed || !string.IsNullOrWhiteSpace(ume.FredApiKey));
+    reg.Register("FUNDAMENTALS_API", "Corporate Fundamentals Vendor", "Fundamentals", 1, true,
+        ["DebtEquity", "RoceRoe", "CashFlows", "Valuation"], 1, "env:FUNDAMENTALS_API_KEY", false);
+    reg.Register("FII_DII_API", "FII / DII Flows Provider", "Flows", 1, true,
+        ["FiiNetFlows", "DiiNetFlows"], 1, "env:FII_DII_API_KEY", false);
+    return reg;
+});
+builder.Services.AddSingleton<IProviderRegistry>(sp => sp.GetRequiredService<ProviderRegistry>());
+
+builder.Services.AddSingleton<IScannerDataAccessor, DhanScannerDataAccessor>();
+builder.Services.AddSingleton<IScanner, EodScanner>();
+builder.Services.AddSingleton<IScanner, PreMarketScanner>();
+builder.Services.AddSingleton<IScanner, LiveIntradayScanner>();
+builder.Services.AddSingleton<IScanner, NiftyOptionsScanner>();
+builder.Services.AddSingleton<IScanner, Recovery52WeekScanner>();
+builder.Services.AddSingleton<IScanner, BreakoutMomentumScanner>();
+builder.Services.AddSingleton<IScanner, DerivativesOiScanner>();
+builder.Services.AddSingleton<IScanner, SmcScanner>();
+builder.Services.AddSingleton<IScanner, VwapVolumeProfileScanner>();
+builder.Services.AddSingleton<IScanner, BreadthSectorScanner>();
+builder.Services.AddSingleton<IScanner, NewsIntelligenceScanner>();
+builder.Services.AddSingleton<IScanner, PerformanceTrackerScanner>();
+builder.Services.AddSingleton<IScannerOrchestrator, ScannerOrchestrator>();
+builder.Services.AddSingleton<BacktestEngineService>();
+builder.Services.AddHostedService<UniversalEngineSchedulerWorker>();
+
 var app = builder.Build();
 
 app.UseCors("DashboardCors");
@@ -238,7 +321,7 @@ pipeline.RegisterTickListener(async (tick, ct) =>
     await positionMonitor.OnOptionTickAsync(tick, ct);
 });
 
-// Ensure PostgreSQL schema exists when AutoMigrateDatabase is enabled.
+// Ensure PostgreSQL schema exists when AutoMigrateDatabase is enabled (idempotent for existing volumes).
 var infraOpt = app.Services.GetRequiredService<IOptions<InfrastructureOptions>>().Value;
 if (infraOpt.AutoMigrateDatabase)
 {
@@ -247,6 +330,7 @@ if (infraOpt.AutoMigrateDatabase)
         var dbFactory = app.Services.GetRequiredService<IDbContextFactory<TradingDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync();
         await db.Database.EnsureCreatedAsync();
+        await UniversalSchemaBootstrapper.EnsureTablesCreatedAsync(dbFactory);
     }
     catch (Exception ex)
     {
@@ -330,6 +414,8 @@ app.MapPost("/resume", async (IKillSwitchService killSwitch, CancellationToken c
 }).AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
 
 app.MapDashboardEndpoints();
+app.MapUniversalEngineEndpoints();
+app.MapHub<MarketHub>("/hubs/market");
 
 var telegramWebhookPath = app.Services.GetRequiredService<IOptions<TelegramOptions>>().Value.WebhookPath;
 app.MapPost(telegramWebhookPath, async (
@@ -365,6 +451,9 @@ static void ApplyEnvOverrides(ConfigurationManager config)
         ["MAX_DAILY_DRAWDOWN_PCT"] = "Risk:MaxDailyDrawdownPct",
         ["MAX_SLIPPAGE_PCT"] = "Risk:MaxSlippagePct",
         ["MAX_OPEN_POSITIONS"] = "Risk:MaxOpenPositions",
+        ["MAX_TOTAL_LOSS_PER_TRADE_INR"] = "Risk:MaximumTotalLossPerTradeInr",
+        ["PREFERRED_OPTION_STOP_POINTS"] = "Risk:PreferredOptionStopPoints",
+        ["MINIMUM_REWARD_RISK"] = "Risk:MinimumRewardRisk",
         ["PROPOSAL_TTL_SECONDS"] = "Trading:ProposalTtlSeconds",
         ["DHAN_CLIENT_ID"] = "Dhan:ClientId",
         ["DHAN_ACCESS_TOKEN"] = "Dhan:AccessToken",
@@ -380,7 +469,11 @@ static void ApplyEnvOverrides(ConfigurationManager config)
         ["REDIS_CONNECTION_STRING"] = "Infrastructure:RedisConnectionString",
         ["DASHBOARD_AUTH_TOKEN"] = "Dashboard:AuthToken",
         ["DASHBOARD_REQUIRE_AUTH_FOR_READS"] = "Dashboard:RequireAuthForReads",
-        ["DASHBOARD_STREAM_INTERVAL_SECONDS"] = "Dashboard:StreamIntervalSeconds"
+        ["DASHBOARD_STREAM_INTERVAL_SECONDS"] = "Dashboard:StreamIntervalSeconds",
+        ["NEWS_API_KEY"] = "UniversalEngine:NewsApiKey",
+        ["FRED_API_KEY"] = "UniversalEngine:FredApiKey",
+        ["ALPHA_VANTAGE_API_KEY"] = "UniversalEngine:AlphaVantageApiKey",
+        ["TWELVE_DATA_API_KEY"] = "UniversalEngine:TwelveDataApiKey"
     };
 
     var overrides = new Dictionary<string, string?>();

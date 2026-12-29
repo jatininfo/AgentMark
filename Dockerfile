@@ -9,6 +9,9 @@ COPY src/TradingAgent.Strategies/*.csproj src/TradingAgent.Strategies/
 COPY src/TradingAgent.Agent/*.csproj src/TradingAgent.Agent/
 COPY src/TradingAgent.Execution/*.csproj src/TradingAgent.Execution/
 COPY src/TradingAgent.Infrastructure/*.csproj src/TradingAgent.Infrastructure/
+COPY src/TradingAgent.Analytics/*.csproj src/TradingAgent.Analytics/
+COPY src/TradingAgent.Intelligence/*.csproj src/TradingAgent.Intelligence/
+COPY src/TradingAgent.Scanners/*.csproj src/TradingAgent.Scanners/
 COPY src/TradingAgent.Host/*.csproj src/TradingAgent.Host/
 
 RUN dotnet restore src/TradingAgent.Host/TradingAgent.Host.csproj

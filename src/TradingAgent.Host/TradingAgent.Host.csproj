@@ -7,6 +7,9 @@
     <ProjectReference Include="..\TradingAgent.Agent\TradingAgent.Agent.csproj" />
     <ProjectReference Include="..\TradingAgent.Execution\TradingAgent.Execution.csproj" />
     <ProjectReference Include="..\TradingAgent.Infrastructure\TradingAgent.Infrastructure.csproj" />
+    <ProjectReference Include="..\TradingAgent.Analytics\TradingAgent.Analytics.csproj" />
+    <ProjectReference Include="..\TradingAgent.Intelligence\TradingAgent.Intelligence.csproj" />
+    <ProjectReference Include="..\TradingAgent.Scanners\TradingAgent.Scanners.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Serilog.AspNetCore" />

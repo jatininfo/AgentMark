@@ -58,6 +58,18 @@ public sealed class RiskOptions
     public int SymbolCooldownMinutes { get; set; } = 30;
     public bool AllowOneLotFloorOverride { get; set; } = true;
     public decimal BacktestCostPerLotRoundTripInr { get; set; } = 100m;
+
+    // Unified Central Risk Engine properties shared by scanners and execution
+    /// <summary>Optional hard cap in INR per trade (0 = derive from CapitalInr * MaxRiskPerTradePct).</summary>
+    public decimal MaximumTotalLossPerTradeInr { get; set; } = 0m;
+    public decimal PreferredOptionStopPoints { get; set; } = 20m;
+    public decimal MinimumRewardRisk { get; set; } = 2.0m;
+    public bool IncludeChargesInRisk { get; set; } = true;
+    public bool IncludeSlippageInRisk { get; set; } = true;
+    public decimal EffectiveMaxLossPerTradeInr =>
+        MaximumTotalLossPerTradeInr > 0m
+            ? MaximumTotalLossPerTradeInr
+            : Math.Round(CapitalInr * MaxRiskPerTradePct, 2);
 }
 
 public sealed class StrategyOptions
@@ -146,4 +158,46 @@ public sealed class DashboardOptions
         "http://localhost:3000",
         "http://127.0.0.1:3000"
     ];
+}
+
+public sealed class UniversalEngineOptions
+{
+    public const string SectionName = "UniversalEngine";
+
+    public bool EnableBackgroundSchedulers { get; set; } = true;
+    /// <summary>Scanners always remain recommendations-only; never trigger broker orders automatically.</summary>
+    public bool ScannersRecommendationsOnly { get; set; } = true;
+
+    public int MaxQuoteAgeSeconds { get; set; } = 60;
+    public int MaxOptionChainAgeSeconds { get; set; } = 300;
+    public int MaxCandleDelaySeconds { get; set; } = 90;
+    public int MaxNewsAgeHours { get; set; } = 24;
+
+    public int ProviderHealthIntervalSeconds { get; set; } = 60;
+    public int LiveScannerIntervalSeconds { get; set; } = 120;
+    public int NewsPollIntervalSeconds { get; set; } = 600;
+    public int MacroPollIntervalSeconds { get; set; } = 900;
+
+    /// <summary>Watchlist / equity scan universe symbols evaluated when no full bhavcopy cache exists.</summary>
+    public string[] DefaultEquityUniverse { get; set; } =
+    [
+        "RELIANCE", "HDFCBANK", "ICICIBANK", "INFY", "TCS", "SBIN", "AXISBANK", "KOTAKBANK",
+        "LT", "ITC", "BHARTIARTL", "BAJFINANCE", "HINDUNILVR", "MARUTI", "SUNPHARMA",
+        "TATAMOTORS", "TATASTEEL", "NTPC", "POWERGRID", "M&M"
+    ];
+
+    /// <summary>Public official RSS feeds polled automatically (no scraping of paywalled content).</summary>
+    public string[] RssFeeds { get; set; } =
+    [
+        "https://www.rbi.org.in/pressreleases_rss.xml",
+        "https://www.sebi.gov.in/sebirss.xml"
+    ];
+
+    /// <summary>Optional licensed API keys (always server-side, never returned to browser).</summary>
+    public string NewsApiKey { get; set; } = string.Empty;
+    public string NewsApiBaseUrl { get; set; } = "https://newsapi.org/v2";
+    public string AlphaVantageApiKey { get; set; } = string.Empty;
+    public string TwelveDataApiKey { get; set; } = string.Empty;
+    public string FredApiKey { get; set; } = string.Empty;
+    public bool EnableEcbFxFeed { get; set; } = true;
 }

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\TradingAgent.Domain\TradingAgent.Domain.csproj" />
+    <ProjectReference Include="..\TradingAgent.Analytics\TradingAgent.Analytics.csproj" />
+    <ProjectReference Include="..\TradingAgent.Intelligence\TradingAgent.Intelligence.csproj" />
+    <ProjectReference Include="..\TradingAgent.MarketData\TradingAgent.MarketData.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+  </ItemGroup>
+</Project>

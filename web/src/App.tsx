@@ -1,19 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
 import {
   Activity,
+  BarChart3,
   CandlestickChart,
   ClipboardCheck,
   Clock,
+  Database,
+  Globe,
   HeartPulse,
   LayoutDashboard,
   Lock,
   LogOut,
   Menu,
+  Radar,
   Receipt,
   RefreshCw,
   ShieldAlert,
   TrendingUp,
+  Trophy,
   X,
 } from 'lucide-react';
 import { api } from './lib/api';
@@ -31,22 +37,61 @@ import type {
   ProposalsResponse,
   SignalsResponse,
 } from './types';
+import type {
+  BacktestRunSummary,
+  BreadthResponse,
+  MacroSnapshot,
+  MarketIndicesResponse,
+  NewsItem,
+  OiMoverItem,
+  ProviderRegistryEntry,
+  RiskAssessment,
+  ScannerCandidateResult,
+  ScannerRunRecord,
+  ScannerSummaryItem,
+  WatchlistDto,
+  WatchlistItemDto,
+} from './typesUniversal';
 import { OverviewPage } from './pages/OverviewPage';
 import { ProposalsPage } from './pages/ProposalsPage';
 import { PositionsPage } from './pages/PositionsPage';
 import { MarketDataPage } from './pages/MarketDataPage';
 import { OrdersSignalsPage } from './pages/OrdersSignalsPage';
 import { HealthConfigPage } from './pages/HealthConfigPage';
+import { MarketHubPage } from './pages/MarketHubPage';
+import { ScannersPage } from './pages/ScannersPage';
+import { IntelligencePage } from './pages/IntelligencePage';
+import { WatchlistsBacktestPage } from './pages/WatchlistsBacktestPage';
+import { ProvidersAdminPage } from './pages/ProvidersAdminPage';
 
-type TabId = 'overview' | 'proposals' | 'positions' | 'market' | 'orders' | 'health';
+type TabId =
+  | 'overview'
+  | 'proposals'
+  | 'positions'
+  | 'market'
+  | 'orders'
+  | 'health'
+  | 'ume-market'
+  | 'ume-scanners'
+  | 'ume-intel'
+  | 'ume-watchlists'
+  | 'ume-admin';
 
-const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+const TRADING_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'overview', label: 'Live Desk', icon: <LayoutDashboard size={16} /> },
   { id: 'proposals', label: 'Proposals (HITL)', icon: <ClipboardCheck size={16} /> },
   { id: 'positions', label: 'Positions & P&L', icon: <TrendingUp size={16} /> },
   { id: 'market', label: 'Charts & Options', icon: <CandlestickChart size={16} /> },
   { id: 'orders', label: 'Orders & Signals', icon: <Receipt size={16} /> },
   { id: 'health', label: 'Health & Config', icon: <HeartPulse size={16} /> },
+];
+
+const UME_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+  { id: 'ume-market', label: 'Market Hub & SMC', icon: <BarChart3 size={16} /> },
+  { id: 'ume-scanners', label: 'Scanners (12)', icon: <Radar size={16} /> },
+  { id: 'ume-intel', label: 'News & Macro', icon: <Globe size={16} /> },
+  { id: 'ume-watchlists', label: 'Watchlists & Backtest', icon: <Trophy size={16} /> },
+  { id: 'ume-admin', label: 'Providers & Admin', icon: <Database size={16} /> },
 ];
 
 const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
@@ -56,6 +101,11 @@ const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   market: { title: 'Futures Chart & Option Chain', subtitle: 'Candlesticks with VWAP/EMA/BB/KC overlays, RVOL meter & OI analytics' },
   orders: { title: 'Orders & Strategy Signals', subtitle: 'Broker order book, PostgreSQL audit log & V-Squeeze filter analytics' },
   health: { title: 'System Health & Configuration', subtitle: 'All 8 dependency checks, probe latencies, funds & masked runtime config' },
+  'ume-market': { title: 'Market Hub, Breadth, Volume Profile & SMC', subtitle: 'NSE trading calendar, DMA participation, POC/VAH/VAL, SMC outputs & OI movers' },
+  'ume-scanners': { title: 'Universal Market Scanners (12)', subtitle: 'Independent, versioned scanners with freshness gating & Central Risk Engine (recommendations only)' },
+  'ume-intel': { title: 'News, Macro & Geopolitical Intelligence', subtitle: 'Automated official RBI/SEBI RSS, licensed news API, ECB FX, FRED macro & sentiment heatmap' },
+  'ume-watchlists': { title: 'Watchlists, Accuracy & Backtesting', subtitle: 'Unified risk calculator, direction-adjusted returns & no-look-ahead-bias backtests' },
+  'ume-admin': { title: 'Provider Registry & Admin', subtitle: 'Automated data provider health probes, secret references & scanner schedule toggles' },
 };
 
 interface Toast {
@@ -71,9 +121,12 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [sseState, setSseState] = useState<'connecting' | 'live' | 'fallback'>('connecting');
+  const [hubState, setHubState] = useState<'connecting' | 'live' | 'off'>('connecting');
   const [liveOverview, setLiveOverview] = useState<OverviewResponse | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
+  const [runningScannerId, setRunningScannerId] = useState<string | null>(null);
+  const [selectedRun, setSelectedRun] = useState<ScannerRunRecord | null>(null);
   const [confirmModal, setConfirmModal] = useState<null | 'kill' | 'squareoff'>(null);
   const [killConfirmText, setKillConfirmText] = useState('');
   const [killReason, setKillReason] = useState('');
@@ -81,7 +134,6 @@ export function App() {
   const [loginError, setLoginError] = useState('');
   const [toasts, setToasts] = useState<Toast[]>([]);
 
-  // Live 1s clock so every timestamp badge & TTL countdown ticks accurately
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
@@ -96,7 +148,6 @@ export function App() {
     }, 5000);
   };
 
-  // Auth status check
   const authQuery = useQuery({
     queryKey: ['auth'],
     queryFn: () => api.get<AuthStatus>('/api/v1/auth/status'),
@@ -105,7 +156,7 @@ export function App() {
 
   const canRead = !authQuery.data || !authQuery.data.requireAuthForReads || authQuery.data.authenticated;
 
-  // Queries
+  // Existing TradingAgent queries (unchanged)
   const overviewQuery = useQuery({
     queryKey: ['overview'],
     queryFn: () => api.get<OverviewResponse>('/api/v1/overview'),
@@ -176,12 +227,110 @@ export function App() {
     staleTime: 60_000,
   });
 
-  // SSE stream for real-time overview updates
+  // New Universal Market Intelligence queries
+  const indicesQuery = useQuery({
+    queryKey: ['ume-indices'],
+    queryFn: () => api.get<MarketIndicesResponse>('/api/v1/market/indices'),
+    enabled: canRead && tab === 'ume-market',
+    refetchInterval: 10_000,
+  });
+
+  const breadthQuery = useQuery({
+    queryKey: ['ume-breadth'],
+    queryFn: () => api.get<BreadthResponse>('/api/v1/market/breadth'),
+    enabled: canRead && tab === 'ume-market',
+    refetchInterval: 30_000,
+  });
+
+  const oiMoversQuery = useQuery({
+    queryKey: ['ume-oi-movers'],
+    queryFn: () => api.get<{ items: OiMoverItem[]; note?: string; generatedAtUtc: string }>('/api/v1/options/oi-movers'),
+    enabled: canRead && tab === 'ume-market',
+    refetchInterval: 30_000,
+  });
+
+  const symAnalyticsQuery = useQuery({
+    queryKey: ['ume-sym-analytics'],
+    queryFn: () => api.get<any>('/api/v1/market/candles/NIFTY?interval=5m&days=3'),
+    enabled: canRead && tab === 'ume-market',
+    refetchInterval: 30_000,
+  });
+
+  const scannersQuery = useQuery({
+    queryKey: ['ume-scanners'],
+    queryFn: () => api.get<{ scanners: ScannerSummaryItem[]; generatedAtUtc: string }>('/api/v1/scanners'),
+    enabled: canRead && (tab === 'ume-scanners' || tab === 'ume-admin'),
+    refetchInterval: 15_000,
+  });
+
+  const newsQuery = useQuery({
+    queryKey: ['ume-news'],
+    queryFn: () => api.get<{ items: NewsItem[]; count: number; generatedAtUtc: string }>('/api/v1/news/latest?limit=60'),
+    enabled: canRead && tab === 'ume-intel',
+    refetchInterval: 60_000,
+  });
+
+  const sentimentQuery = useQuery({
+    queryKey: ['ume-sentiment'],
+    queryFn: () => api.get<any>('/api/v1/news/sentiment'),
+    enabled: canRead && tab === 'ume-intel',
+    refetchInterval: 60_000,
+  });
+
+  const sectorImpactQuery = useQuery({
+    queryKey: ['ume-sector-impact'],
+    queryFn: () => api.get<{ sectors: any[]; generatedAtUtc: string }>('/api/v1/news/sector-impact'),
+    enabled: canRead && tab === 'ume-intel',
+    refetchInterval: 60_000,
+  });
+
+  const macroQuery = useQuery({
+    queryKey: ['ume-macro'],
+    queryFn: () => api.get<{ available: boolean; snapshot: MacroSnapshot | null; generatedAtUtc: string }>('/api/v1/macro/snapshot'),
+    enabled: canRead && tab === 'ume-intel',
+    refetchInterval: 60_000,
+  });
+
+  const fiiDiiQuery = useQuery({
+    queryKey: ['ume-fiidii'],
+    queryFn: () => api.get<any>('/api/v1/flows/fii-dii'),
+    enabled: canRead && tab === 'ume-intel',
+    refetchInterval: 120_000,
+  });
+
+  const watchlistsQuery = useQuery({
+    queryKey: ['ume-watchlists'],
+    queryFn: () => api.get<{ items: WatchlistDto[]; generatedAtUtc: string }>('/api/v1/watchlists'),
+    enabled: canRead && (tab === 'ume-watchlists' || tab === 'ume-scanners'),
+    refetchInterval: 30_000,
+  });
+
+  const watchlistPerfQuery = useQuery({
+    queryKey: ['ume-wl-perf'],
+    queryFn: () => api.get<{ items: WatchlistItemDto[]; byScanner: any[]; totalTracked: number; generatedAtUtc: string }>('/api/v1/watchlists/performance'),
+    enabled: canRead && tab === 'ume-watchlists',
+    refetchInterval: 30_000,
+  });
+
+  const backtestsQuery = useQuery({
+    queryKey: ['ume-backtests'],
+    queryFn: () => api.get<{ runs: BacktestRunSummary[]; generatedAtUtc: string }>('/api/v1/backtests'),
+    enabled: canRead && tab === 'ume-watchlists',
+    refetchInterval: 60_000,
+  });
+
+  const providersQuery = useQuery({
+    queryKey: ['ume-providers'],
+    queryFn: () => api.get<{ providers: ProviderRegistryEntry[]; generatedAtUtc: string }>('/api/v1/admin/providers'),
+    enabled: canRead && tab === 'ume-admin',
+    refetchInterval: 30_000,
+  });
+
+  // Existing SSE live overview stream
   useEffect(() => {
     if (!canRead) return;
     let closed = false;
     setSseState('connecting');
-
     const es = new EventSource('/api/v1/stream', { withCredentials: true });
     es.addEventListener('overview', (evt) => {
       if (closed) return;
@@ -189,19 +338,51 @@ export function App() {
         const parsed = JSON.parse((evt as MessageEvent).data) as OverviewResponse;
         setLiveOverview(parsed);
         setSseState('live');
-      } catch {
-        // ignore malformed chunk
+      } catch { /* ignore */ }
+    });
+    es.onerror = () => { if (!closed) setSseState('fallback'); };
+    return () => { closed = true; es.close(); };
+  }, [canRead]);
+
+  // New SignalR MarketHub connection for real-time scanner/news/provider events
+  useEffect(() => {
+    if (!canRead) return;
+    let stopped = false;
+    const conn = new HubConnectionBuilder()
+      .withUrl('/hubs/market', { withCredentials: true })
+      .withAutomaticReconnect()
+      .configureLogging(LogLevel.Warning)
+      .build();
+
+    conn.on('ScannerCompleted', (payload: { scannerId?: string; status?: string; candidatesFound?: number }) => {
+      queryClient.invalidateQueries({ queryKey: ['ume-scanners'] });
+      if (payload.scannerId) {
+        pushToast('ok', `Scanner ${payload.scannerId}: ${payload.status} (${payload.candidatesFound ?? 0} found)`);
       }
     });
-    es.onerror = () => {
-      if (!closed) setSseState('fallback');
-    };
+    conn.on('NewsEventReceived', () => {
+      queryClient.invalidateQueries({ queryKey: ['ume-news'] });
+      queryClient.invalidateQueries({ queryKey: ['ume-sentiment'] });
+      queryClient.invalidateQueries({ queryKey: ['ume-sector-impact'] });
+    });
+    conn.on('ProviderHealthChanged', () => {
+      queryClient.invalidateQueries({ queryKey: ['ume-providers'] });
+    });
+
+    conn.start()
+      .then(() => {
+        if (!stopped) {
+          setHubState('live');
+          return conn.invoke('SubscribeAll');
+        }
+      })
+      .catch(() => { if (!stopped) setHubState('off'); });
 
     return () => {
-      closed = true;
-      es.close();
+      stopped = true;
+      conn.stop().catch(() => {});
     };
-  }, [canRead]);
+  }, [canRead, queryClient]);
 
   const overview = (() => {
     if (liveOverview && overviewQuery.data) {
@@ -214,7 +395,7 @@ export function App() {
 
   const refreshAll = () => {
     queryClient.invalidateQueries();
-    pushToast('ok', 'Dashboard data refreshed.');
+    pushToast('ok', 'All trading & market intelligence data refreshed.');
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -236,6 +417,7 @@ export function App() {
     setLiveOverview(null);
   };
 
+  // Existing action handlers
   const handleSync = async () => {
     setBusyAction('sync');
     try {
@@ -246,9 +428,7 @@ export function App() {
       queryClient.invalidateQueries({ queryKey: ['health'] });
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : 'Sync failed');
-    } finally {
-      setBusyAction(null);
-    }
+    } finally { setBusyAction(null); }
   };
 
   const handleRefreshHealth = async () => {
@@ -257,11 +437,8 @@ export function App() {
       const fresh = await api.get<HealthResponse>('/api/v1/health?refresh=true');
       queryClient.setQueryData(['health'], fresh);
       pushToast('ok', `Health re-checked: ${fresh.status.toUpperCase()}`);
-    } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Health refresh failed');
-    } finally {
-      setBusyAction(null);
-    }
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Health refresh failed'); }
+    finally { setBusyAction(null); }
   };
 
   const handleRefreshFunds = async () => {
@@ -270,26 +447,20 @@ export function App() {
       const fresh = await api.get<FundsResponse>('/api/v1/funds?refresh=true');
       queryClient.setQueryData(['funds'], fresh);
       pushToast(fresh.available ? 'ok' : 'err', fresh.available ? 'DhanHQ funds refreshed.' : (fresh.message ?? 'Funds unavailable.'));
-    } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Funds refresh failed');
-    } finally {
-      setBusyAction(null);
-    }
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Funds refresh failed'); }
+    finally { setBusyAction(null); }
   };
 
   const handleDecision = async (proposalId: string, action: 'approve' | 'half' | 'reject') => {
     setBusyProposalId(proposalId);
     try {
-      const res = await api.post<{ status: string; decisionNotes?: string }>(`/api/v1/proposals/${proposalId}/decision`, { action });
+      const res = await api.post<{ status: string }>(`/api/v1/proposals/${proposalId}/decision`, { action });
       pushToast('ok', `Proposal ${action.toUpperCase()} → ${res.status ?? 'updated'}`);
       queryClient.invalidateQueries({ queryKey: ['proposals'] });
       queryClient.invalidateQueries({ queryKey: ['positions'] });
       queryClient.invalidateQueries({ queryKey: ['overview'] });
-    } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Proposal decision failed');
-    } finally {
-      setBusyProposalId(null);
-    }
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Decision failed'); }
+    finally { setBusyProposalId(null); }
   };
 
   const executeSquareOff = async () => {
@@ -300,11 +471,8 @@ export function App() {
       pushToast('ok', `Manual square-off completed for ${res.squaredOffCount} position(s).`);
       queryClient.invalidateQueries({ queryKey: ['positions'] });
       queryClient.invalidateQueries({ queryKey: ['overview'] });
-    } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Square-off failed');
-    } finally {
-      setBusyAction(null);
-    }
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Square-off failed'); }
+    finally { setBusyAction(null); }
   };
 
   const executeKill = async () => {
@@ -318,11 +486,8 @@ export function App() {
       pushToast('ok', 'Emergency kill switch activated — system halted.');
       queryClient.invalidateQueries({ queryKey: ['overview'] });
       queryClient.invalidateQueries({ queryKey: ['positions'] });
-    } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Kill switch failed');
-    } finally {
-      setBusyAction(null);
-    }
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Kill switch failed'); }
+    finally { setBusyAction(null); }
   };
 
   const handleResume = async () => {
@@ -331,14 +496,146 @@ export function App() {
       await api.post('/api/v1/system/resume');
       pushToast('ok', 'System resumed — halt flag cleared.');
       queryClient.invalidateQueries({ queryKey: ['overview'] });
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Resume failed'); }
+    finally { setBusyAction(null); }
+  };
+
+  // New Universal Market Engine action handlers
+  const handleRunScanner = async (scannerId: string) => {
+    setRunningScannerId(scannerId);
+    try {
+      const res = await api.post<{ run: ScannerRunRecord }>(`/api/v1/scanners/${scannerId}/runs`);
+      setSelectedRun(res.run);
+      queryClient.invalidateQueries({ queryKey: ['ume-scanners'] });
+      queryClient.invalidateQueries({ queryKey: ['ume-breadth'] });
+      pushToast('ok', `Ran ${scannerId}: ${res.run.candidatesFound} candidate(s).`);
     } catch (err) {
-      pushToast('err', err instanceof Error ? err.message : 'Resume failed');
-    } finally {
-      setBusyAction(null);
+      pushToast('err', err instanceof Error ? err.message : 'Scanner run failed');
+    } finally { setRunningScannerId(null); }
+  };
+
+  const handleInspectRun = async (runId: string) => {
+    try {
+      const res = await api.get<{ run: ScannerRunRecord }>(`/api/v1/scanner-runs/${runId}`);
+      setSelectedRun(res.run);
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : 'Failed loading run details');
     }
   };
 
-  // Auth gate screen
+  const handleToggleScanner = async (scannerId: string, enabled: boolean) => {
+    try {
+      const res = await fetch(`/api/v1/admin/scanner-configurations/${scannerId}`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      queryClient.invalidateQueries({ queryKey: ['ume-scanners'] });
+      pushToast('ok', `${scannerId} ${enabled ? 'enabled' : 'disabled'}.`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Update failed'); }
+  };
+
+  const handleRefreshNews = async () => {
+    setBusyAction('news');
+    try {
+      const res = await api.post<{ ingestedCount: number }>('/api/v1/news/refresh');
+      queryClient.invalidateQueries({ queryKey: ['ume-news'] });
+      queryClient.invalidateQueries({ queryKey: ['ume-sentiment'] });
+      queryClient.invalidateQueries({ queryKey: ['ume-sector-impact'] });
+      pushToast('ok', `News poll complete (${res.ingestedCount} items fetched).`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'News poll failed'); }
+    finally { setBusyAction(null); }
+  };
+
+  const handleRefreshMacro = async () => {
+    setBusyAction('macro');
+    try {
+      const res = await api.post<{ available: boolean }>('/api/v1/macro/refresh');
+      queryClient.invalidateQueries({ queryKey: ['ume-macro'] });
+      pushToast(res.available ? 'ok' : 'err', res.available ? 'Macro snapshot updated.' : 'Macro feed unavailable.');
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Macro refresh failed'); }
+    finally { setBusyAction(null); }
+  };
+
+  const handleCreateWatchlist = async (name: string, description: string) => {
+    try {
+      await api.post('/api/v1/watchlists', { name, description });
+      queryClient.invalidateQueries({ queryKey: ['ume-watchlists'] });
+      pushToast('ok', `Created watchlist "${name}".`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Create failed'); }
+  };
+
+  const handleAddToWatchlist = async (watchlistId: string, c: ScannerCandidateResult, scannerId: string) => {
+    try {
+      await api.post(`/api/v1/watchlists/${watchlistId}/items`, {
+        symbol: c.symbol,
+        scannerId,
+        direction: c.direction,
+        referencePrice: c.referencePrice,
+        stopLoss: c.stopLoss,
+        target1: c.target1,
+        score: c.score.combinedScore,
+        provider: c.provider,
+      });
+      queryClient.invalidateQueries({ queryKey: ['ume-wl-perf'] });
+      queryClient.invalidateQueries({ queryKey: ['ume-watchlists'] });
+      pushToast('ok', `Added ${c.symbol} to watchlist.`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Add failed'); }
+  };
+
+  const handleDeleteWatchlistItem = async (watchlistId: string, itemId: string) => {
+    try {
+      await fetch(`/api/v1/watchlists/${watchlistId}/items/${itemId}`, { method: 'DELETE', credentials: 'include' });
+      queryClient.invalidateQueries({ queryKey: ['ume-wl-perf'] });
+      queryClient.invalidateQueries({ queryKey: ['ume-watchlists'] });
+      pushToast('ok', 'Removed watchlist item.');
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Delete failed'); }
+  };
+
+  const handleRunBacktest = async (scannerId: string, symbol: string, lookbackDays: number) => {
+    try {
+      const res = await api.post<{ succeeded: boolean; error?: string }>('/api/v1/backtests/run', { scannerId, symbol, lookbackDays });
+      if (res.succeeded) {
+        queryClient.invalidateQueries({ queryKey: ['ume-backtests'] });
+        pushToast('ok', `Backtest completed for ${symbol} (${scannerId}).`);
+      } else {
+        pushToast('err', res.error ?? 'Backtest failed (insufficient real data).');
+      }
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Backtest failed'); }
+  };
+
+  const handleRiskCheck = async (entryPremium: number, stopPoints: number, lots: number): Promise<RiskAssessment | null> => {
+    try {
+      const res = await api.post<{ assessment: RiskAssessment }>('/api/v1/options/risk-check', { entryPremium, stopPoints, lots });
+      return res.assessment;
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : 'Risk check failed');
+      return null;
+    }
+  };
+
+  const handleRefreshAllProviders = async () => {
+    setBusyAction('providers');
+    try {
+      const fresh = await api.get<{ providers: ProviderRegistryEntry[]; generatedAtUtc: string }>('/api/v1/admin/providers/health');
+      queryClient.setQueryData(['ume-providers'], fresh);
+      pushToast('ok', 'Provider health refreshed.');
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Refresh failed'); }
+    finally { setBusyAction(null); }
+  };
+
+  const handleTestProvider = async (providerId: string) => {
+    setBusyAction('providers');
+    try {
+      await api.post(`/api/v1/admin/providers/${providerId}/test`);
+      queryClient.invalidateQueries({ queryKey: ['ume-providers'] });
+      pushToast('ok', `Tested provider ${providerId}.`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Test failed'); }
+    finally { setBusyAction(null); }
+  };
+
   if (authQuery.data?.requireAuthForReads && !authQuery.data.authenticated) {
     return (
       <div className="modal-backdrop">
@@ -377,20 +674,17 @@ export function App() {
           <div className="brand-mark"><Activity size={18} /></div>
           <div>
             <div className="brand-title">AgentMark</div>
-            <div className="brand-sub">DhanHQ Option Agent</div>
+            <div className="brand-sub">Trading + Market Intel</div>
           </div>
         </div>
 
-        <div className="nav-section-label">Command Center</div>
+        <div className="nav-section-label">Trading Agent</div>
         <nav className="nav-list">
-          {NAV_ITEMS.map((item) => (
+          {TRADING_NAV.map((item) => (
             <button
               key={item.id}
               className={`nav-btn ${tab === item.id ? 'active' : ''}`}
-              onClick={() => {
-                setTab(item.id);
-                setSidebarOpen(false);
-              }}
+              onClick={() => { setTab(item.id); setSidebarOpen(false); }}
             >
               {item.icon}
               <span>{item.label}</span>
@@ -400,10 +694,25 @@ export function App() {
           ))}
         </nav>
 
+        <div className="nav-section-label">Market Intelligence</div>
+        <nav className="nav-list">
+          {UME_NAV.map((item) => (
+            <button
+              key={item.id}
+              className={`nav-btn ${tab === item.id ? 'active' : ''}`}
+              onClick={() => { setTab(item.id); setSidebarOpen(false); }}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
         <div className="sidebar-footer">
           <div className="stream-indicator">
             <span className={`pulse-dot ${sseState === 'live' ? 'live' : sseState === 'fallback' ? 'warn' : ''}`} />
-            <span>{sseState === 'live' ? 'SSE Live Stream' : sseState === 'fallback' ? 'Polling Mode' : 'Connecting…'}</span>
+            <span>SSE: {sseState}</span>
+            <span style={{ marginLeft: 'auto', opacity: 0.7 }}>Hub: {hubState}</span>
           </div>
           {overview && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -414,9 +723,7 @@ export function App() {
             </div>
           )}
           {authQuery.data?.authRequired && authQuery.data.authenticated && (
-            <button className="btn btn-sm" onClick={handleLogout}>
-              <LogOut size={12} /> Sign Out
-            </button>
+            <button className="btn btn-sm" onClick={handleLogout}><LogOut size={12} /> Sign Out</button>
           )}
         </div>
       </aside>
@@ -475,21 +782,11 @@ export function App() {
           )}
 
           {tab === 'proposals' && (
-            <ProposalsPage
-              data={proposalsQuery.data}
-              nowMs={nowMs}
-              busyProposalId={busyProposalId}
-              onDecision={handleDecision}
-            />
+            <ProposalsPage data={proposalsQuery.data} nowMs={nowMs} busyProposalId={busyProposalId} onDecision={handleDecision} />
           )}
 
           {tab === 'positions' && (
-            <PositionsPage
-              data={positionsQuery.data}
-              nowMs={nowMs}
-              busyAction={busyAction}
-              onSquareOff={() => setConfirmModal('squareoff')}
-            />
+            <PositionsPage data={positionsQuery.data} nowMs={nowMs} busyAction={busyAction} onSquareOff={() => setConfirmModal('squareoff')} />
           )}
 
           {tab === 'market' && (
@@ -504,13 +801,7 @@ export function App() {
             />
           )}
 
-          {tab === 'orders' && (
-            <OrdersSignalsPage
-              orders={ordersQuery.data}
-              signals={signalsQuery.data}
-              nowMs={nowMs}
-            />
-          )}
+          {tab === 'orders' && <OrdersSignalsPage orders={ordersQuery.data} signals={signalsQuery.data} nowMs={nowMs} />}
 
           {tab === 'health' && (
             <HealthConfigPage
@@ -523,10 +814,75 @@ export function App() {
               onRefreshFunds={handleRefreshFunds}
             />
           )}
+
+          {tab === 'ume-market' && (
+            <MarketHubPage
+              indices={indicesQuery.data}
+              breadth={breadthQuery.data}
+              oiMovers={oiMoversQuery.data}
+              symbolAnalytics={symAnalyticsQuery.data}
+              nowMs={nowMs}
+            />
+          )}
+
+          {tab === 'ume-scanners' && (
+            <ScannersPage
+              scanners={scannersQuery.data?.scanners ?? []}
+              watchlists={watchlistsQuery.data?.items ?? []}
+              lastRun={selectedRun}
+              nowMs={nowMs}
+              runningScannerId={runningScannerId}
+              onRunScanner={handleRunScanner}
+              onToggleScanner={handleToggleScanner}
+              onInspectRun={handleInspectRun}
+              onAddToWatchlist={handleAddToWatchlist}
+              generatedAtUtc={scannersQuery.data?.generatedAtUtc}
+            />
+          )}
+
+          {tab === 'ume-intel' && (
+            <IntelligencePage
+              news={newsQuery.data?.items ?? []}
+              sentiment={sentimentQuery.data}
+              sectorImpact={sectorImpactQuery.data?.sectors}
+              macro={macroQuery.data}
+              fiiDii={fiiDiiQuery.data}
+              nowMs={nowMs}
+              busyAction={busyAction}
+              onRefreshNews={handleRefreshNews}
+              onRefreshMacro={handleRefreshMacro}
+            />
+          )}
+
+          {tab === 'ume-watchlists' && (
+            <WatchlistsBacktestPage
+              watchlists={watchlistsQuery.data?.items ?? []}
+              perfItems={watchlistPerfQuery.data?.items ?? []}
+              byScanner={watchlistPerfQuery.data?.byScanner ?? []}
+              backtests={backtestsQuery.data?.runs ?? []}
+              nowMs={nowMs}
+              onCreateWatchlist={handleCreateWatchlist}
+              onDeleteItem={handleDeleteWatchlistItem}
+              onRunBacktest={handleRunBacktest}
+              onRiskCheck={handleRiskCheck}
+            />
+          )}
+
+          {tab === 'ume-admin' && (
+            <ProvidersAdminPage
+              providers={providersQuery.data?.providers ?? []}
+              scanners={scannersQuery.data?.scanners ?? []}
+              nowMs={nowMs}
+              busyAction={busyAction}
+              onRefreshAllProviders={handleRefreshAllProviders}
+              onTestProvider={handleTestProvider}
+              onToggleScanner={handleToggleScanner}
+              generatedAtUtc={providersQuery.data?.generatedAtUtc}
+            />
+          )}
         </main>
       </div>
 
-      {/* Confirm Square-Off Modal */}
       {confirmModal === 'squareoff' && (
         <div className="modal-backdrop">
           <div className="modal">
@@ -543,7 +899,6 @@ export function App() {
         </div>
       )}
 
-      {/* Double-Confirm Emergency Kill Switch Modal */}
       {confirmModal === 'kill' && (
         <div className="modal-backdrop">
           <div className="modal">
@@ -554,26 +909,11 @@ export function App() {
               Halts trading immediately, cancels pending broker orders, and squares off all open positions.
               Type <strong>KILL</strong> below to confirm.
             </p>
-            <input
-              className="input"
-              placeholder="Optional reason (e.g. News spike)"
-              value={killReason}
-              onChange={(e) => setKillReason(e.target.value)}
-            />
-            <input
-              className="input"
-              placeholder="Type KILL to confirm"
-              value={killConfirmText}
-              onChange={(e) => setKillConfirmText(e.target.value)}
-              autoFocus
-            />
+            <input className="input" placeholder="Optional reason" value={killReason} onChange={(e) => setKillReason(e.target.value)} />
+            <input className="input" placeholder="Type KILL to confirm" value={killConfirmText} onChange={(e) => setKillConfirmText(e.target.value)} autoFocus />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="btn" onClick={() => { setConfirmModal(null); setKillConfirmText(''); }}>Cancel</button>
-              <button
-                className="btn btn-danger-solid"
-                disabled={killConfirmText.trim().toUpperCase() !== 'KILL'}
-                onClick={executeKill}
-              >
+              <button className="btn btn-danger-solid" disabled={killConfirmText.trim().toUpperCase() !== 'KILL'} onClick={executeKill}>
                 Activate Kill Switch
               </button>
             </div>
@@ -581,7 +921,6 @@ export function App() {
         </div>
       )}
 
-      {/* Toasts */}
       <div className="toast-stack">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>{t.text}</div>

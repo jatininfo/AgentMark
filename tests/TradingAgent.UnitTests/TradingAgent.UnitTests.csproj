@@ -12,6 +12,9 @@
     <ProjectReference Include="..\..\src\TradingAgent.Execution\TradingAgent.Execution.csproj" />
     <ProjectReference Include="..\..\src\TradingAgent.Infrastructure\TradingAgent.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\TradingAgent.Host\TradingAgent.Host.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Analytics\TradingAgent.Analytics.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Intelligence\TradingAgent.Intelligence.csproj" />
+    <ProjectReference Include="..\..\src\TradingAgent.Scanners\TradingAgent.Scanners.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />

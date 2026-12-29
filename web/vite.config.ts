@@ -20,6 +20,11 @@ export default defineConfig({
         target: backendTarget,
         changeOrigin: true,
       },
+      '/hubs': {
+        target: backendTarget,
+        changeOrigin: true,
+        ws: true,
+      },
     },
   },
 })
