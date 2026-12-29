@@ -15,7 +15,7 @@ data:
   MAX_RISK_PER_TRADE_PCT: "0.015"
   MAX_DAILY_DRAWDOWN_PCT: "0.04"
   MAX_SLIPPAGE_PCT: "0.03"
-  MAX_OPEN_POSITIONS: "1"
+  MAX_OPEN_POSITIONS: "5"
   PROPOSAL_TTL_SECONDS: "180"
 
   # AI Provider Configuration (API key comes from trading-agent-secrets)

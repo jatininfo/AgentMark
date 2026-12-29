@@ -26,9 +26,12 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
     private readonly TradingOptions _tradingOptions;
     private readonly IClock _clock;
     private readonly ILogger<AdaptivePositionMonitor> _logger;
+    private readonly IMarketFeedSubscriptionManager? _subscriptionManager;
+    private readonly IDhanScripMasterService? _scripMaster;
 
     private readonly ConcurrentDictionary<Guid, PositionState> _positions = new();
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _positionLocks = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _lastMfeDbSyncUtc = new();
 
     public IReadOnlyCollection<PositionState> OpenPositions => _positions.Values.Where(p => !p.IsClosed).ToList();
 
@@ -42,7 +45,9 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         IOptions<DhanOptions> dhanOptions,
         IOptions<TradingOptions> tradingOptions,
         IClock clock,
-        ILogger<AdaptivePositionMonitor> logger)
+        ILogger<AdaptivePositionMonitor> logger,
+        IMarketFeedSubscriptionManager? subscriptionManager = null,
+        IDhanScripMasterService? scripMaster = null)
     {
         _executionAdapter = executionAdapter;
         _positionRepository = positionRepository;
@@ -54,21 +59,43 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         _tradingOptions = tradingOptions.Value;
         _clock = clock;
         _logger = logger;
+        _subscriptionManager = subscriptionManager;
+        _scripMaster = scripMaster;
     }
 
     public async Task RehydrateAsync(CancellationToken ct = default)
     {
         var open = await _positionRepository.GetOpenPositionsAsync(ct);
+        var toSubscribe = new List<(DhanExchangeSegment Segment, string SecurityId)>();
         foreach (var pos in open)
         {
             _positions[pos.PositionId] = pos;
+            if (!string.IsNullOrWhiteSpace(pos.OptionSecurityId))
+            {
+                toSubscribe.Add((ResolveSegment(pos.OptionSecurityId), pos.OptionSecurityId));
+            }
         }
+
+        if (_subscriptionManager is not null && toSubscribe.Count > 0)
+        {
+            try
+            {
+                await _subscriptionManager.SubscribeAsync(toSubscribe.Distinct().ToList(), requestCode: 21, ct);
+                _logger.LogInformation("Re-subscribed {Count} rehydrated open position(s) to live market feed", toSubscribe.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not re-subscribe rehydrated open positions to live feed");
+            }
+        }
+
         _logger.LogInformation("Rehydrated {Count} open positions from PostgreSQL", open.Count);
     }
 
     public async Task RegisterPositionAsync(PositionState position, CancellationToken ct = default)
     {
         var updated = position;
+        var segment = ResolveSegment(position.OptionSecurityId);
 
         // Place broker-resident hard premium SL order immediately after entry fill.
         var slOrderType = _dhanOptions.UseStopLossLimitOnOptions ? OrderType.StopLoss : OrderType.StopLossMarket;
@@ -80,7 +107,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             $"SL-{position.PositionId:N}"[..24],
             position.OptionSecurityId,
             position.TradingSymbol,
-            DhanExchangeSegment.NseFno,
+            segment,
             OrderSide.Sell,
             slOrderType,
             position.RemainingQuantity,
@@ -88,7 +115,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             position.HardSlPrice);
 
         var slResult = await _executionAdapter.PlaceOrderAsync(slRequest, ct);
-        await LogAuditAsync(position.ProposalId, slRequest, slResult, ct);
+        await LogAuditAsync(position.ProposalId, slRequest, slResult, position.ExecutionMode, ct);
 
         if (slResult.Succeeded && !string.IsNullOrWhiteSpace(slResult.BrokerOrderId))
         {
@@ -99,8 +126,18 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         await _positionRepository.UpsertAsync(updated, ct);
     }
 
+    public DateTime? GetLastTickUtc(string securityId) =>
+        _lastTickUtc.TryGetValue(securityId, out var ts) ? ts : null;
+
+    private readonly ConcurrentDictionary<string, DateTime> _lastTickUtc = new(StringComparer.OrdinalIgnoreCase);
+
     public async Task OnOptionTickAsync(Tick tick, CancellationToken ct = default)
     {
+        if (tick.Ltp > 0m)
+        {
+            _lastTickUtc[tick.SecurityId] = tick.LastTradedTimeUtc == default ? _clock.UtcNow : tick.LastTradedTimeUtc;
+        }
+
         var matching = _positions.Values
             .Where(p => !p.IsClosed && p.OptionSecurityId == tick.SecurityId)
             .ToList();
@@ -123,6 +160,13 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
                     {
                         current = current with { MaxFavorableExcursionPct = newMfe, MaxAdverseExcursionPct = newMae };
                         _positions[current.PositionId] = current;
+
+                        var nowUtc = _clock.UtcNow;
+                        if (!_lastMfeDbSyncUtc.TryGetValue(current.PositionId, out var lastSync) || (nowUtc - lastSync).TotalSeconds >= 10)
+                        {
+                            _lastMfeDbSyncUtc[current.PositionId] = nowUtc;
+                            await _positionRepository.UpsertAsync(current, ct);
+                        }
                     }
                 }
 
@@ -275,14 +319,14 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             $"T1-{current.PositionId:N}"[..24],
             current.OptionSecurityId,
             current.TradingSymbol,
-            DhanExchangeSegment.NseFno,
+            ResolveSegment(current.OptionSecurityId),
             OrderSide.Sell,
             OrderType.Market,
             exitQty,
             marketLtp);
 
         var t1Result = await _executionAdapter.PlaceOrderAsync(t1Request, ct);
-        await LogAuditAsync(current.ProposalId, t1Request, t1Result, ct);
+        await LogAuditAsync(current.ProposalId, t1Request, t1Result, current.ExecutionMode, ct);
 
         if (!t1Result.Succeeded)
         {
@@ -332,14 +376,14 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             $"EX-{current.PositionId:N}"[..24],
             current.OptionSecurityId,
             current.TradingSymbol,
-            DhanExchangeSegment.NseFno,
+            ResolveSegment(current.OptionSecurityId),
             OrderSide.Sell,
             OrderType.Market,
             current.RemainingQuantity,
             referenceLtp);
 
         var exitResult = await _executionAdapter.PlaceOrderAsync(exitRequest, ct);
-        await LogAuditAsync(current.ProposalId, exitRequest, exitResult, ct);
+        await LogAuditAsync(current.ProposalId, exitRequest, exitResult, current.ExecutionMode, ct);
 
         var fillPrice = exitResult.AverageFillPrice ?? referenceLtp;
         await FinalizePositionClosedAsync(current, fillPrice, reason, cancelBrokerSl: false, ct);
@@ -368,6 +412,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         };
 
         _positions[closed.PositionId] = closed;
+        _lastMfeDbSyncUtc.TryRemove(closed.PositionId, out _);
         await _positionRepository.UpsertAsync(closed, ct);
 
         var newDailyPnl = await _redis.AddDailyPnlAsync(todayIst, legPnl, ct);
@@ -403,7 +448,15 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             ct);
     }
 
-    private Task LogAuditAsync(Guid proposalId, OrderRequest req, OrderResult result, CancellationToken ct) =>
+    private DhanExchangeSegment ResolveSegment(string securityId)
+    {
+        var scrip = _scripMaster?.GetBySecurityId(securityId);
+        return scrip?.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) == true
+            ? DhanExchangeSegment.NseEq
+            : DhanExchangeSegment.NseFno;
+    }
+
+    private Task LogAuditAsync(Guid proposalId, OrderRequest req, OrderResult result, string? executionMode, CancellationToken ct) =>
         _auditRepository.AddAsync(new OrderAuditRecord(
             Guid.NewGuid(),
             proposalId,
@@ -418,7 +471,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             req.TriggerPrice,
             result.AverageFillPrice,
             result.Status,
-            _tradingOptions.ExecutionMode.ToString().ToUpperInvariant(),
+            string.IsNullOrWhiteSpace(executionMode) ? _tradingOptions.ExecutionMode.ToString().ToUpperInvariant() : executionMode,
             result.ErrorMessage,
             _clock.UtcNow), ct);
 }

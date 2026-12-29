@@ -29,6 +29,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
     private readonly IExecutionSettingsService? _executionSettings;
     private readonly IClock _clock;
     private readonly ILogger<ProposalOrchestrator> _logger;
+    private readonly SemaphoreSlim _slotLock = new(1, 1);
 
     public ProposalOrchestrator(
         IDhanRestClient dhanRestClient,
@@ -278,114 +279,132 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             var requestedLots = halfQuantity ? Math.Max(1, proposal.Lots / 2) : proposal.Lots;
             var requestedQty = requestedLots * proposal.Contract.LotSize;
 
-            var riskResult = await _riskGate.ValidateAsync(proposal, requestedLots, ct);
-            if (!riskResult.Allowed)
+            await _slotLock.WaitAsync(ct);
+            try
             {
-                await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.AbortedByRiskGate, riskResult.Reason, nowUtc, ct: ct);
+                var riskResult = await _riskGate.ValidateAsync(proposal, requestedLots, ct);
+                if (!riskResult.Allowed)
+                {
+                    await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.AbortedByRiskGate, riskResult.Reason, nowUtc, ct: ct);
+                    if (proposal.TelegramMessageId.HasValue)
+                    {
+                        await _telegram.UpdateProposalMessageAsync(proposal.TelegramMessageId.Value, $"⛔ ABORTED BY RISK GATE: {riskResult.Reason}", ct);
+                    }
+                    return;
+                }
+
+                await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Approved, $"Approved ({requestedLots} lots)", nowUtc, ct: ct);
+                await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Executing, ct: ct);
+
+                var scripInfo = _scripMaster.GetBySecurityId(proposal.Contract.SecurityId);
+                var orderSegment = scripInfo?.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) == true
+                    ? DhanExchangeSegment.NseEq
+                    : DhanExchangeSegment.NseFno;
+                var strategyName = ResolveStrategyName(proposal);
+
+                var orderRequest = new OrderRequest(
+                    proposalId.ToString("N")[..24],
+                    proposal.Contract.SecurityId,
+                    proposal.Contract.TradingSymbol,
+                    orderSegment,
+                    OrderSide.Buy,
+                    OrderType.Market,
+                    requestedQty,
+                    riskResult.CurrentLtp ?? proposal.EntryPrice);
+
+                var orderResult = await _executionAdapter.PlaceOrderAsync(orderRequest, ct);
+                await _auditRepo.AddAsync(new OrderAuditRecord(
+                    Guid.NewGuid(),
+                    proposalId,
+                    orderRequest.CorrelationId,
+                    orderResult.BrokerOrderId,
+                    orderRequest.SecurityId,
+                    orderRequest.TradingSymbol,
+                    orderRequest.Side,
+                    orderRequest.OrderType,
+                    orderRequest.Quantity,
+                    orderRequest.Price,
+                    0m,
+                    orderResult.AverageFillPrice,
+                    orderResult.Status,
+                    _executionAdapter.Mode.ToString().ToUpperInvariant(),
+                    orderResult.ErrorMessage,
+                    _clock.UtcNow), ct);
+
+                if (!orderResult.Succeeded)
+                {
+                    await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Failed, orderResult.ErrorMessage, _clock.UtcNow, ct: ct);
+                    if (proposal.TelegramMessageId.HasValue)
+                    {
+                        await _telegram.UpdateProposalMessageAsync(proposal.TelegramMessageId.Value, $"⚠️ ORDER FAILED: {orderResult.ErrorMessage}", ct);
+                    }
+                    return;
+                }
+
+                var fillPrice = orderResult.AverageFillPrice ?? riskResult.CurrentLtp ?? proposal.EntryPrice;
+                var hardSlPrice = Math.Round(fillPrice * (1m - proposal.Contract.HardSlPct), 2);
+                var target1Price = Math.Round(fillPrice * (1m + proposal.Contract.HardSlPct * proposal.Contract.TargetOneRrRatio), 2);
+
+                await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Filled, $"Filled @ ₹{fillPrice:0.00} ({orderResult.BrokerOrderId})", _clock.UtcNow, ct: ct);
+
+                var execMode = _executionAdapter.Mode.ToString().ToUpperInvariant();
+                var scaledMaxRisk = proposal.Lots > 0
+                    ? Math.Round(proposal.MaxRiskInr * requestedLots / proposal.Lots, 2)
+                    : _sizingService.CalculateMaxRiskInr(fillPrice, proposal.Contract.HardSlPct, requestedLots, proposal.Contract.LotSize);
+                var futuresSecurityId = orderSegment == DhanExchangeSegment.NseEq
+                    ? proposal.Contract.SecurityId
+                    : (_scripMaster.GetCurrentMonthFuture(proposal.Underlying, IstTime.TodayIst(_clock.UtcNow))?.SecurityId ?? string.Empty);
+                var position = new PositionState(
+                    Guid.NewGuid(),
+                    proposalId,
+                    proposal.Underlying,
+                    futuresSecurityId,
+                    proposal.Contract.SecurityId,
+                    proposal.Contract.TradingSymbol,
+                    proposal.Direction,
+                    fillPrice,
+                    requestedQty,
+                    requestedQty,
+                    proposal.Contract.LotSize,
+                    proposal.StructuralSlFutures,
+                    proposal.StructuralSlFutures,
+                    hardSlPrice,
+                    target1Price,
+                    proposal.Contract.HardSlPct,
+                    proposal.Contract.TimeStopMinutes,
+                    proposal.Contract.TimeStopTargetPct,
+                    _clock.UtcNow,
+                    null,
+                    false,
+                    false,
+                    false,
+                    StrategyName: strategyName,
+                    ExecutionMode: execMode,
+                    MaxRiskInr: scaledMaxRisk);
+
+                await _positionMonitor.RegisterPositionAsync(position, ct);
+
+                // Ensure the filled option/equity contract is subscribed for live ticks.
+                try
+                {
+                    await _subscriptionManager.SubscribeAsync([(orderSegment, position.OptionSecurityId)], requestCode: 21, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Live feed subscription failed for approved position {Symbol}", position.TradingSymbol);
+                }
+
                 if (proposal.TelegramMessageId.HasValue)
                 {
-                    await _telegram.UpdateProposalMessageAsync(proposal.TelegramMessageId.Value, $"⛔ ABORTED BY RISK GATE: {riskResult.Reason}", ct);
+                    await _telegram.UpdateProposalMessageAsync(
+                        proposal.TelegramMessageId.Value,
+                        $"✅ FILLED [{_executionAdapter.Mode}]: {proposal.Contract.TradingSymbol}\nQty: {requestedQty} ({requestedLots} lots) @ ₹{fillPrice:0.00}\nHard SL: ₹{hardSlPrice:0.00} | T1: ₹{target1Price:0.00}",
+                        ct);
                 }
-                return;
             }
-
-            await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Approved, $"Approved ({requestedLots} lots)", nowUtc, ct: ct);
-            await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Executing, ct: ct);
-
-            var scripInfo = _scripMaster.GetBySecurityId(proposal.Contract.SecurityId);
-            var orderSegment = scripInfo?.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) == true
-                ? DhanExchangeSegment.NseEq
-                : DhanExchangeSegment.NseFno;
-            var strategyName = ResolveStrategyName(proposal);
-
-            var orderRequest = new OrderRequest(
-                proposalId.ToString("N")[..24],
-                proposal.Contract.SecurityId,
-                proposal.Contract.TradingSymbol,
-                orderSegment,
-                OrderSide.Buy,
-                OrderType.Market,
-                requestedQty,
-                riskResult.CurrentLtp ?? proposal.EntryPrice);
-
-            var orderResult = await _executionAdapter.PlaceOrderAsync(orderRequest, ct);
-            await _auditRepo.AddAsync(new OrderAuditRecord(
-                Guid.NewGuid(),
-                proposalId,
-                orderRequest.CorrelationId,
-                orderResult.BrokerOrderId,
-                orderRequest.SecurityId,
-                orderRequest.TradingSymbol,
-                orderRequest.Side,
-                orderRequest.OrderType,
-                orderRequest.Quantity,
-                orderRequest.Price,
-                0m,
-                orderResult.AverageFillPrice,
-                orderResult.Status,
-                _executionAdapter.Mode.ToString().ToUpperInvariant(),
-                orderResult.ErrorMessage,
-                _clock.UtcNow), ct);
-
-            if (!orderResult.Succeeded)
+            finally
             {
-                await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Failed, orderResult.ErrorMessage, _clock.UtcNow, ct: ct);
-                if (proposal.TelegramMessageId.HasValue)
-                {
-                    await _telegram.UpdateProposalMessageAsync(proposal.TelegramMessageId.Value, $"⚠️ ORDER FAILED: {orderResult.ErrorMessage}", ct);
-                }
-                return;
-            }
-
-            var fillPrice = orderResult.AverageFillPrice ?? riskResult.CurrentLtp ?? proposal.EntryPrice;
-            var hardSlPrice = Math.Round(fillPrice * (1m - proposal.Contract.HardSlPct), 2);
-            var target1Price = Math.Round(fillPrice * (1m + proposal.Contract.HardSlPct * proposal.Contract.TargetOneRrRatio), 2);
-
-            await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.Filled, $"Filled @ ₹{fillPrice:0.00} ({orderResult.BrokerOrderId})", _clock.UtcNow, ct: ct);
-
-            var execMode = _executionAdapter.Mode.ToString().ToUpperInvariant();
-            var scaledMaxRisk = proposal.Lots > 0
-                ? Math.Round(proposal.MaxRiskInr * requestedLots / proposal.Lots, 2)
-                : _sizingService.CalculateMaxRiskInr(fillPrice, proposal.Contract.HardSlPct, requestedLots, proposal.Contract.LotSize);
-            var futuresSecurityId = orderSegment == DhanExchangeSegment.NseEq
-                ? proposal.Contract.SecurityId
-                : (_scripMaster.GetCurrentMonthFuture(proposal.Underlying, IstTime.TodayIst(_clock.UtcNow))?.SecurityId ?? string.Empty);
-            var position = new PositionState(
-                Guid.NewGuid(),
-                proposalId,
-                proposal.Underlying,
-                futuresSecurityId,
-                proposal.Contract.SecurityId,
-                proposal.Contract.TradingSymbol,
-                proposal.Direction,
-                fillPrice,
-                requestedQty,
-                requestedQty,
-                proposal.Contract.LotSize,
-                proposal.StructuralSlFutures,
-                proposal.StructuralSlFutures,
-                hardSlPrice,
-                target1Price,
-                proposal.Contract.HardSlPct,
-                proposal.Contract.TimeStopMinutes,
-                proposal.Contract.TimeStopTargetPct,
-                _clock.UtcNow,
-                null,
-                false,
-                false,
-                false,
-                StrategyName: strategyName,
-                ExecutionMode: execMode,
-                MaxRiskInr: scaledMaxRisk);
-
-            await _positionMonitor.RegisterPositionAsync(position, ct);
-
-            if (proposal.TelegramMessageId.HasValue)
-            {
-                await _telegram.UpdateProposalMessageAsync(
-                    proposal.TelegramMessageId.Value,
-                    $"✅ FILLED [{_executionAdapter.Mode}]: {proposal.Contract.TradingSymbol}\nQty: {requestedQty} ({requestedLots} lots) @ ₹{fillPrice:0.00}\nHard SL: ₹{hardSlPrice:0.00} | T1: ₹{target1Price:0.00}",
-                    ct);
+                _slotLock.Release();
             }
         }
         finally

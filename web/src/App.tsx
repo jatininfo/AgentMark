@@ -189,7 +189,8 @@ export function App() {
     queryKey: ['positions'],
     queryFn: () => api.get<PositionsResponse>('/api/v1/positions?limit=100'),
     enabled: canRead,
-    refetchInterval: tab === 'positions' || tab === 'overview' ? 4_000 : 15_000,
+    refetchInterval: tab === 'positions' ? 2_000 : tab === 'overview' ? 5_000 : 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const proposalsQuery = useQuery({

@@ -103,6 +103,8 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
     private readonly DhanOptions _dhanOptions;
     private readonly IClock _clock;
     private readonly ILogger<MarketScheduleWorker> _logger;
+    private readonly IRedisStateService? _redis;
+    private readonly TradingAgent.Domain.Universal.INseMcpClient? _nseMcp;
 
     private bool _initialWarmupCompleted;
     private int _warmupRetryAttempt;
@@ -111,6 +113,7 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
     private DateOnly? _lastTokenCheckDate;
     private DateOnly? _lastSquareOffDate;
     private DateTime _lastOptionChainPollUtc = DateTime.MinValue;
+    private DateTime _lastOpenPosRefreshUtc = DateTime.MinValue;
 
     public MarketScheduleWorker(
         IDhanScripMasterService scripMaster,
@@ -124,7 +127,9 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
         IOptions<TradingOptions> tradingOptions,
         IOptions<DhanOptions> dhanOptions,
         IClock clock,
-        ILogger<MarketScheduleWorker> logger)
+        ILogger<MarketScheduleWorker> logger,
+        IRedisStateService? redis = null,
+        TradingAgent.Domain.Universal.INseMcpClient? nseMcp = null)
     {
         _scripMaster = scripMaster;
         _dhanRestClient = dhanRestClient;
@@ -138,6 +143,8 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
         _dhanOptions = dhanOptions.Value;
         _clock = clock;
         _logger = logger;
+        _redis = redis;
+        _nseMcp = nseMcp;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -224,6 +231,14 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
                         await _positionMonitor.SquareOffAllAsync(ExitReason.EndOfDaySquareOff, stoppingToken);
                         _lastSquareOffDate = todayIst;
                     }
+                }
+
+                // Live fallback LTP refresh for open positions whose WebSocket feed hasn't ticked in >15s
+                // (e.g., equity scanner positions, reconnect windows, or delayed NSE quotes).
+                if (_positionMonitor.OpenPositions.Count > 0 && (nowUtc - _lastOpenPosRefreshUtc).TotalSeconds >= 15)
+                {
+                    await RefreshStaleOpenPositionPricesAsync(nowUtc, stoppingToken);
+                    _lastOpenPosRefreshUtc = nowUtc;
                 }
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
@@ -343,6 +358,66 @@ public sealed class MarketScheduleWorker : BackgroundService, IMarketSyncTrigger
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Option chain poll failed for {Underlying}; will retry next interval.", _tradingOptions.PrimaryUnderlying);
+        }
+    }
+
+    private async Task RefreshStaleOpenPositionPricesAsync(DateTime nowUtc, CancellationToken ct)
+    {
+        if (_redis is null) return;
+
+        foreach (var pos in _positionMonitor.OpenPositions)
+        {
+            var lastTick = _positionMonitor.GetLastTickUtc(pos.OptionSecurityId);
+            if (lastTick.HasValue && (nowUtc - lastTick.Value).TotalSeconds < 15)
+            {
+                continue;
+            }
+
+            try
+            {
+                decimal? freshLtp = null;
+                DateTime tickTime = nowUtc;
+
+                // 1. Check latest option chain snapshot for matching option contract.
+                var chain = _oiStore.GetLatest(pos.Underlying);
+                var strike = chain?.Strikes.FirstOrDefault(s => s.SecurityId == pos.OptionSecurityId);
+                if (strike is not null && strike.LastPrice > 0m)
+                {
+                    freshLtp = strike.LastPrice;
+                    tickTime = chain!.CapturedAtUtc;
+                }
+                else if (_nseMcp is { IsEnabled: true })
+                {
+                    // 2. Fallback for equity scanner positions (NSE MCP delayed live / bhavcopy EOD quote).
+                    var scrip = _scripMaster.GetBySecurityId(pos.OptionSecurityId);
+                    var isEquity = scrip is null || scrip.Segment.Equals("E", StringComparison.OrdinalIgnoreCase);
+                    if (isEquity)
+                    {
+                        var quote = await _nseMcp.GetEquityQuoteAsync(pos.Underlying, ct);
+                        if (quote is not null && quote.LastTradedPrice > 0m)
+                        {
+                            freshLtp = quote.LastTradedPrice;
+                            tickTime = quote.RetrievedAtUtc.UtcDateTime;
+                        }
+                    }
+                }
+
+                if (freshLtp.HasValue && freshLtp.Value > 0m)
+                {
+                    await _redis.SetLtpAsync(pos.OptionSecurityId, freshLtp.Value, ct);
+                    await _positionMonitor.OnOptionTickAsync(new TradingAgent.Domain.Models.Tick(
+                        pos.OptionSecurityId,
+                        freshLtp.Value,
+                        0,
+                        tickTime,
+                        freshLtp.Value,
+                        freshLtp.Value), ct);
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _logger.LogDebug(ex, "Fallback LTP refresh skipped for open position {Symbol}", pos.TradingSymbol);
+            }
         }
     }
 }

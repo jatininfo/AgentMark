@@ -112,30 +112,53 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
                   gap: 12,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span className="mono" style={{ fontWeight: 700, fontSize: 15, color: 'var(--text-primary)' }}>
-                        {p.tradingSymbol}
-                      </span>
-                      <span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>{p.direction}</span>
-                      {p.isBreakevenMoved && <span className="badge blue">SL @ BE</span>}
-                      {p.isTarget1Hit && <span className="badge green">T1 HIT</span>}
-                      {!p.hasLiveLtp && <span className="badge amber">NO LIVE LTP</span>}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span className="mono" style={{ fontWeight: 700, fontSize: 15, color: 'var(--text-primary)' }}>
+                          {p.tradingSymbol}
+                        </span>
+                        <span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>{p.direction}</span>
+                        {p.executionMode && (
+                          <span className={`badge ${p.executionMode === 'LIVE' ? 'red' : 'blue'}`}>{p.executionMode}</span>
+                        )}
+                        {p.strategyName && <span className="badge">{p.strategyName}</span>}
+                        {p.isBreakevenMoved && <span className="badge blue">SL @ BE</span>}
+                        {p.isTarget1Hit && <span className="badge green">T1 HIT</span>}
+                        {p.hasLiveLtp ? (
+                          <span className={`badge ${(p.ltpAgeSeconds ?? 0) > 30 ? 'amber' : 'green'}`}>
+                            LIVE · {p.ltpAgeSeconds !== null && p.ltpAgeSeconds !== undefined ? `${Math.round(p.ltpAgeSeconds)}s ago` : 'now'}
+                          </span>
+                        ) : (
+                          <span className="badge amber">WAITING LIVE TICK</span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
+                        Qty {p.remainingQuantity}/{p.initialQuantity} ({p.lotsRemaining} lots)
+                        {' · '}Futures SL ₹{formatPrice(p.structuralSlFutures)}
+                        {p.maxRiskInr ? ` · Max Risk ${formatInr(p.maxRiskInr)}` : ''}
+                        {' · '}Opened {formatIstDateTime(p.openedAtUtc)}
+                      </div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3 }}>
+                        MFE: <span className="pos">{(p.maxFavorableExcursionPct ?? 0) >= 0 ? '+' : ''}{(p.maxFavorableExcursionPct ?? 0).toFixed(2)}%</span>
+                        {' · '}MAE: <span className="neg">{(p.maxAdverseExcursionPct ?? 0).toFixed(2)}%</span>
+                        {p.brokerHardSlOrderId ? ` · SL Ord: ${p.brokerHardSlOrderId}` : ''}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 3 }}>
-                      Qty {p.remainingQuantity}/{p.initialQuantity} ({p.lotsRemaining} lots) · Futures SL ₹{formatPrice(p.structuralSlFutures)} · Opened {formatIstDateTime(p.openedAtUtc)}
+                    <div style={{ textAlign: 'right' }}>
+                      <div className={`mono ${p.unrealizedPnlInr >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 20, fontWeight: 700 }}>
+                        {formatInr(p.unrealizedPnlInr, true)}
+                      </div>
+                      <div className={`mono ${p.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 11.5 }}>
+                        {formatPct(p.returnPct, true)} (Entry ₹{p.entryPrice.toFixed(2)} → LTP ₹{p.currentLtp.toFixed(2)})
+                      </div>
+                      {p.realizedPnlInr !== 0 && (
+                        <div className="mono muted" style={{ fontSize: 10.5 }}>
+                          Partial booked: {formatInr(p.realizedPnlInr, true)}
+                        </div>
+                      )}
                     </div>
                   </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className={`mono ${p.unrealizedPnlInr >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 20, fontWeight: 700 }}>
-                      {formatInr(p.unrealizedPnlInr, true)}
-                    </div>
-                    <div className={`mono ${p.returnPct >= 0 ? 'pos' : 'neg'}`} style={{ fontSize: 11.5 }}>
-                      {formatPct(p.returnPct, true)} (Entry ₹{p.entryPrice.toFixed(2)} → LTP ₹{p.currentLtp.toFixed(2)})
-                    </div>
-                  </div>
-                </div>
 
                 <PriceRangeLadder sl={p.hardSlPrice} entry={p.entryPrice} target={p.target1Price} current={p.currentLtp} />
 

@@ -142,6 +142,8 @@ public static class DashboardEndpoints
             foreach (var p in monitor.OpenPositions)
             {
                 var ltp = await redis.GetLtpAsync(p.OptionSecurityId, ct);
+                var lastTickUtc = monitor.GetLastTickUtc(p.OptionSecurityId);
+                var ltpAgeSec = lastTickUtc.HasValue ? Math.Round(Math.Max(0, (nowUtc - lastTickUtc.Value).TotalSeconds), 0) : (double?)null;
                 var currentPx = ltp ?? p.EntryPrice;
                 var unrealized = (currentPx - p.EntryPrice) * p.RemainingQuantity;
                 var retPct = p.EntryPrice > 0m ? (currentPx - p.EntryPrice) / p.EntryPrice * 100m : 0m;
@@ -160,7 +162,9 @@ public static class DashboardEndpoints
                     direction = p.Direction.ToString(),
                     p.EntryPrice,
                     currentLtp = currentPx,
-                    hasLiveLtp = ltp.HasValue,
+                    hasLiveLtp = ltp.HasValue && lastTickUtc.HasValue,
+                    ltpUpdatedAtUtc = lastTickUtc,
+                    ltpAgeSeconds = ltpAgeSec,
                     p.InitialQuantity,
                     p.RemainingQuantity,
                     p.LotSize,
@@ -180,6 +184,11 @@ public static class DashboardEndpoints
                     p.IsTarget1Hit,
                     p.IsBreakevenMoved,
                     p.RealizedPnlInr,
+                    p.StrategyName,
+                    p.ExecutionMode,
+                    p.MaxFavorableExcursionPct,
+                    p.MaxAdverseExcursionPct,
+                    p.MaxRiskInr,
                     p.OpenedAtUtc
                 });
             }
@@ -218,6 +227,10 @@ public static class DashboardEndpoints
                     p.IsTarget1Hit,
                     p.IsBreakevenMoved,
                     p.RealizedPnlInr,
+                    p.StrategyName,
+                    p.ExecutionMode,
+                    p.MaxFavorableExcursionPct,
+                    p.MaxAdverseExcursionPct,
                     exitReason = p.ExitReason.ToString(),
                     p.OpenedAtUtc,
                     p.ClosedAtUtc,

@@ -107,6 +107,8 @@ export interface OpenPosition {
   entryPrice: number;
   currentLtp: number;
   hasLiveLtp: boolean;
+  ltpUpdatedAtUtc?: string | null;
+  ltpAgeSeconds?: number | null;
   initialQuantity: number;
   remainingQuantity: number;
   lotSize: number;
@@ -126,6 +128,11 @@ export interface OpenPosition {
   isTarget1Hit: boolean;
   isBreakevenMoved: boolean;
   realizedPnlInr: number;
+  strategyName?: string;
+  executionMode?: string;
+  maxFavorableExcursionPct?: number;
+  maxAdverseExcursionPct?: number;
+  maxRiskInr?: number;
   openedAtUtc: string;
 }
 
@@ -144,6 +151,10 @@ export interface ClosedPosition {
   isTarget1Hit: boolean;
   isBreakevenMoved: boolean;
   realizedPnlInr: number;
+  strategyName?: string;
+  executionMode?: string;
+  maxFavorableExcursionPct?: number;
+  maxAdverseExcursionPct?: number;
   exitReason: string;
   openedAtUtc: string;
   closedAtUtc: string | null;
