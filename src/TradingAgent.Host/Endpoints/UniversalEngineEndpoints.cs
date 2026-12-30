@@ -19,6 +19,7 @@ public sealed record RunScannerRequest(string? SessionDateIst = null);
 public sealed record RunBacktestRequest(string ScannerId, string Symbol, int LookbackDays = 180);
 public sealed record UpdateProviderRequest(bool Enabled, int Priority, bool IsPrimary);
 public sealed record UpdateScannerConfigRequest(bool Enabled);
+public sealed record ToggleStrategyRequest(bool Enabled);
 public sealed record RiskCalcRequest(decimal EntryPremium, decimal? StopPoints, decimal? TargetPrice, int? Lots, string? Underlying);
 
 public static class UniversalEngineEndpoints
@@ -67,22 +68,50 @@ public static class UniversalEngineEndpoints
         {
             var now = new DateTimeOffset(clock.UtcNow, TimeSpan.Zero);
             var todayIst = IstTime.TodayIst(now.UtcDateTime);
-            var spotLtp = await redis.GetLtpAsync(tOpt.Value.PrimarySpotSecurityId, ct);
-            var bnfLtp = await redis.GetLtpAsync(tOpt.Value.BankNiftySecurityId, ct);
-            var session = calendar.GetSession(todayIst);
+            var errors = new List<object>();
+
+            decimal? spotLtp = null;
+            decimal? bnfLtp = null;
+            try
+            {
+                spotLtp = await redis.GetLtpAsync(tOpt.Value.PrimarySpotSecurityId, ct);
+                bnfLtp = await redis.GetLtpAsync(tOpt.Value.BankNiftySecurityId, ct);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new { source = "Redis", message = ex.Message, exceptionType = ex.GetType().Name });
+            }
+
+            TradingSessionInfo? session = null;
+            bool isMarketOpen = false;
+            string latestCompletedSession = todayIst.ToString("yyyy-MM-dd");
+            IReadOnlyList<TradingSessionInfo> upcomingHolidays = Array.Empty<TradingSessionInfo>();
+            try
+            {
+                session = calendar.GetSession(todayIst);
+                isMarketOpen = calendar.IsMarketOpen(now);
+                latestCompletedSession = calendar.GetLatestCompletedSession(now).ToString("yyyy-MM-dd");
+                upcomingHolidays = calendar.GetUpcomingHolidays(todayIst, 10);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new { source = "TradingCalendar", message = ex.Message, exceptionType = ex.GetType().Name });
+            }
 
             return Results.Ok(new
             {
                 session,
-                isMarketOpen = calendar.IsMarketOpen(now),
-                latestCompletedSession = calendar.GetLatestCompletedSession(now).ToString("yyyy-MM-dd"),
-                upcomingHolidays = calendar.GetUpcomingHolidays(todayIst, 10),
+                isMarketOpen,
+                latestCompletedSession,
+                upcomingHolidays,
                 indices = new object[]
                 {
                     new { symbol = "NIFTY 50", securityId = tOpt.Value.PrimarySpotSecurityId, ltp = spotLtp, provider = "DhanHQ", quality = spotLtp.HasValue ? "Valid" : "Missing" },
                     new { symbol = "BANK NIFTY", securityId = tOpt.Value.BankNiftySecurityId, ltp = bnfLtp, provider = "DhanHQ", quality = bnfLtp.HasValue ? "Valid" : "Missing" },
                     new { symbol = "INDIA VIX", securityId = tOpt.Value.IndiaVixSecurityId, ltp = vix.CurrentVix > 0 ? vix.CurrentVix : (decimal?)null, slope5Day = vix.Vix5DaySlope, regime = vix.RegimeLabel, provider = "DhanHQ", quality = vix.CurrentVix > 0 ? "Valid" : "Missing" }
                 },
+                errors,
+                error = errors.Count > 0 ? string.Join(" | ", errors.Select(e => e.ToString())) : null,
                 generatedAtUtc = now
             });
         });
@@ -126,8 +155,26 @@ public static class UniversalEngineEndpoints
             CancellationToken ct) =>
         {
             var nowUtc = clock.UtcNow;
-            var userBaskets = await repo.GetBasketsAsync(ct);
-            var watchlists = await repo.GetWatchlistsAsync(ct);
+            var errors = new List<object>();
+            IReadOnlyList<MarketBasketDto> userBaskets = Array.Empty<MarketBasketDto>();
+            IReadOnlyList<WatchlistDto> watchlists = Array.Empty<WatchlistDto>();
+            try
+            {
+                userBaskets = await repo.GetBasketsAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new { source = "PostgreSQL:Baskets", message = ex.Message, exceptionType = ex.GetType().Name });
+            }
+
+            try
+            {
+                watchlists = await repo.GetWatchlistsAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new { source = "PostgreSQL:Watchlists", message = ex.Message, exceptionType = ex.GetType().Name });
+            }
 
             var niftyPool = Nifty50Symbols.Concat(uOpt.Value.DefaultEquityUniverse)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -165,7 +212,7 @@ public static class UniversalEngineEndpoints
                 selectedKey = "WATCHLIST";
             }
 
-            string[] symbols;
+            string[] symbols = [];
             if (selectedKey.Equals("BANKNIFTY", StringComparison.OrdinalIgnoreCase))
             {
                 symbols = BankNiftySymbols;
@@ -185,8 +232,15 @@ public static class UniversalEngineEndpoints
             }
             else if (selectedKey.Equals("WATCHLIST", StringComparison.OrdinalIgnoreCase) && resolvedWlId.HasValue)
             {
-                var detail = await repo.GetWatchlistDetailAsync(resolvedWlId.Value, ct);
-                symbols = detail.Items.Select(i => i.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                try
+                {
+                    var detail = await repo.GetWatchlistDetailAsync(resolvedWlId.Value, ct);
+                    symbols = detail.Items.Select(i => i.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                }
+                catch (Exception ex)
+                {
+                    errors.Add(new { source = "PostgreSQL:WatchlistDetail", message = ex.Message, exceptionType = ex.GetType().Name });
+                }
             }
             else
             {
@@ -195,6 +249,11 @@ public static class UniversalEngineEndpoints
             }
 
             symbols = symbols.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToUpperInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            if (scripMaster.AllInstruments.Count == 0)
+            {
+                errors.Add(new { source = "DhanScripMaster", message = "DhanHQ Scrip Master has 0 loaded instruments; live SecurityId resolution is unavailable.", exceptionType = "InvalidOperationException" });
+            }
 
             // Resolve scrips, auto-subscribe to DhanHQ live WebSocket feed, and fetch live DhanHQ REST quotes.
             var scripBySymbol = new Dictionary<string, ScripInstrument>(StringComparer.OrdinalIgnoreCase);
@@ -228,7 +287,10 @@ public static class UniversalEngineEndpoints
                         foreach (var item in toSubscribe) _subscribedSecurityIds.TryAdd(item.SecurityId, 1);
                     }
                 }
-                catch { /* Non-fatal if WS not connected yet */ }
+                catch (Exception ex)
+                {
+                    errors.Add(new { source = "DhanHQ:WebSocketSubscribe", message = ex.Message, exceptionType = ex.GetType().Name });
+                }
             }
 
             IReadOnlyDictionary<string, DhanEquityQuote> dhanQuotes = new Dictionary<string, DhanEquityQuote>(StringComparer.OrdinalIgnoreCase);
@@ -238,7 +300,10 @@ public static class UniversalEngineEndpoints
                 {
                     dhanQuotes = await dhanRest.GetEquityMarketQuotesAsync(allSecurityIds, ct);
                 }
-                catch { /* Non-fatal; Redis & NSE MCP still apply */ }
+                catch (Exception ex)
+                {
+                    errors.Add(new { source = "DhanHQ:RestQuotes", message = ex.Message, exceptionType = ex.GetType().Name });
+                }
             }
 
             var mcpBySymbol = new Dictionary<string, NormalizedQuote>(StringComparer.OrdinalIgnoreCase);
@@ -249,7 +314,10 @@ public static class UniversalEngineEndpoints
                     var bulk = await nseMcp.GetBulkQuotesAsync(symbols, ct);
                     foreach (var q in bulk) mcpBySymbol[q.Symbol] = q;
                 }
-                catch { /* Non-fatal; DhanHQ Redis/REST still applies */ }
+                catch (Exception ex)
+                {
+                    errors.Add(new { source = "NSE_MCP:BulkQuotes", message = ex.Message, exceptionType = ex.GetType().Name });
+                }
             }
 
             var fetchSeries = includeSeries ?? true;
@@ -260,10 +328,21 @@ public static class UniversalEngineEndpoints
                 scripBySymbol.TryGetValue(sym, out var scrip);
                 DhanEquityQuote? dq = scrip is not null && dhanQuotes.TryGetValue(scrip.SecurityId, out var foundDq) ? foundDq : null;
 
-                decimal? redisLtp = scrip is not null ? await redis.GetLtpAsync(scrip.SecurityId, ct) : null;
-                if (dq is not null && dq.Ltp > 0m && (!redisLtp.HasValue || redisLtp.Value != dq.Ltp))
+                decimal? redisLtp = null;
+                if (scrip is not null)
                 {
-                    await redis.SetLtpAsync(scrip!.SecurityId, dq.Ltp, ct);
+                    try
+                    {
+                        redisLtp = await redis.GetLtpAsync(scrip.SecurityId, ct);
+                        if (dq is not null && dq.Ltp > 0m && (!redisLtp.HasValue || redisLtp.Value != dq.Ltp))
+                        {
+                            await redis.SetLtpAsync(scrip.SecurityId, dq.Ltp, ct);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (errors) { errors.Add(new { source = $"Redis:{sym}", message = ex.Message, exceptionType = ex.GetType().Name }); }
+                    }
                 }
 
                 // Prefer fresh DhanHQ REST quote when available (never freeze on a stale Redis value),
@@ -311,7 +390,10 @@ public static class UniversalEngineEndpoints
                             }
                             _sparklineCache[sym] = (nowUtc.AddMinutes(5), basePoints);
                         }
-                        catch { /* Leave sparkline empty if history unavailable */ }
+                        catch (Exception ex)
+                        {
+                            lock (errors) { errors.Add(new { source = $"History:{sym}", message = ex.Message, exceptionType = ex.GetType().Name }); }
+                        }
                         finally { seriesSem.Release(); }
                     }
 
@@ -353,6 +435,8 @@ public static class UniversalEngineEndpoints
                 baskets = basketOptions,
                 items,
                 count = items.Length,
+                errors,
+                error = errors.Count > 0 ? $"{errors.Count} data/provider issue(s) occurred while loading Market Map." : null,
                 generatedAtUtc = nowUtc
             });
         });
@@ -456,8 +540,17 @@ public static class UniversalEngineEndpoints
                 new { id = "NIFTYIT", name = "NIFTY IT", description = "Predefined NIFTY IT sector constituents", symbols = NiftyItSymbols },
                 new { id = "STOCK_BASKET", name = "Configured Stock Basket", description = "From runtime Trading:StockBasketSymbols", symbols = tOpt.Value.StockBasketSymbols }
             };
-            var userBaskets = await repo.GetBasketsAsync(ct);
-            return Results.Ok(new { predefined, userBaskets, generatedAtUtc = clock.UtcNow });
+            IReadOnlyList<MarketBasketDto> userBaskets = Array.Empty<MarketBasketDto>();
+            string? error = null;
+            try
+            {
+                userBaskets = await repo.GetBasketsAsync(ct);
+            }
+            catch (Exception ex)
+            {
+                error = $"PostgreSQL Baskets error ({ex.GetType().Name}): {ex.Message}";
+            }
+            return Results.Ok(new { predefined, userBaskets, error, generatedAtUtc = clock.UtcNow });
         });
 
         write.MapPost("/market/baskets", async (CreateBasketRequest body, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
@@ -531,11 +624,30 @@ public static class UniversalEngineEndpoints
 
         read.MapGet("/market/candles/{symbol}", async (string symbol, string? interval, int? days, IScannerDataAccessor data, IClock clock, CancellationToken ct) =>
         {
-            var candles = await data.GetHistoricalCandlesAsync(symbol, interval ?? "5m", days ?? 10, ct);
-            var tech = SharedTechnicalAnalytics.Compute(candles);
-            var vp = candles.Count >= 5 ? VolumeProfileAndSmcAnalytics.ComputeVolumeProfile(candles) : null;
-            var smc = candles.Count >= 10 ? VolumeProfileAndSmcAnalytics.DetectSmcStructures(candles, interval ?? "5m") : [];
-            return Results.Ok(new { symbol, interval = interval ?? "5m", count = candles.Count, candles, technicals = tech, volumeProfile = vp, smcStructures = smc, generatedAtUtc = clock.UtcNow });
+            var tf = interval ?? "5m";
+            try
+            {
+                var candles = await data.GetHistoricalCandlesAsync(symbol, tf, days ?? 10, ct);
+                var tech = SharedTechnicalAnalytics.Compute(candles);
+                var vp = candles.Count >= 5 ? VolumeProfileAndSmcAnalytics.ComputeVolumeProfile(candles) : null;
+                var smc = candles.Count >= 10 ? VolumeProfileAndSmcAnalytics.DetectSmcStructures(candles, tf) : [];
+                return Results.Ok(new { symbol, interval = tf, count = candles.Count, candles, technicals = tech, volumeProfile = vp, smcStructures = smc, error = (string?)null, generatedAtUtc = clock.UtcNow });
+            }
+            catch (Exception ex)
+            {
+                return Results.Ok(new
+                {
+                    symbol,
+                    interval = tf,
+                    count = 0,
+                    candles = Array.Empty<object>(),
+                    technicals = (object?)null,
+                    volumeProfile = (object?)null,
+                    smcStructures = Array.Empty<object>(),
+                    error = $"{ex.GetType().Name}: {ex.Message}",
+                    generatedAtUtc = clock.UtcNow
+                });
+            }
         });
 
         read.MapGet("/market/breadth", async (IUniversalRepository repo, IClock clock, CancellationToken ct) =>
@@ -588,6 +700,30 @@ public static class UniversalEngineEndpoints
                 isMarketOpen = calendar.IsMarketOpen(now),
                 generatedAtUtc = now
             });
+        });
+
+        // --- STRATEGIES (PLUG-AND-PLAY) ---
+        read.MapGet("/strategies", (IStrategyRegistry registry, IClock clock) =>
+        {
+            var strategies = registry.GetStrategies();
+            return Results.Ok(new { strategies, count = strategies.Count, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapPost("/strategies/{strategyId}/toggle", (
+            string strategyId,
+            ToggleStrategyRequest body,
+            IStrategyRegistry registry,
+            IClock clock) =>
+        {
+            try
+            {
+                var updated = registry.SetEnabled(strategyId, body.Enabled);
+                return Results.Ok(new { strategy = updated, generatedAtUtc = clock.UtcNow });
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return Results.NotFound(new { error = ex.Message });
+            }
         });
 
         // --- SCANNERS ---
@@ -755,8 +891,15 @@ public static class UniversalEngineEndpoints
 
         read.MapGet("/options/oi-movers", async (IScannerDataAccessor data, IClock clock, CancellationToken ct) =>
         {
-            var movers = await data.GetOiMoversAsync(ct);
-            return Results.Ok(new { items = movers, count = movers.Count, note = "Price/OI classifications are heuristics; OI includes spreads and hedges.", generatedAtUtc = clock.UtcNow });
+            try
+            {
+                var movers = await data.GetOiMoversAsync(ct);
+                return Results.Ok(new { items = movers, count = movers.Count, note = "Price/OI classifications are heuristics; OI includes spreads and hedges.", error = (string?)null, generatedAtUtc = clock.UtcNow });
+            }
+            catch (Exception ex)
+            {
+                return Results.Ok(new { items = Array.Empty<object>(), count = 0, note = "Price/OI classifications are heuristics; OI includes spreads and hedges.", error = $"{ex.GetType().Name}: {ex.Message}", generatedAtUtc = clock.UtcNow });
+            }
         });
 
         read.MapGet("/options/greeks/{instrumentId}", (string instrumentId, IOptionChainSnapshotStore oiStore, IOptions<TradingOptions> tOpt, IClock clock) =>

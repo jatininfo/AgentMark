@@ -37,6 +37,7 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
     private readonly ILogger<ScannerSignalExecutor> _logger;
     private readonly IMarketFeedSubscriptionManager? _subscriptionManager;
     private readonly IMarketRealtimePublisher? _realtime;
+    private readonly ISignalScoringWorkflow? _scoringWorkflow;
     private readonly SemaphoreSlim _slotLock = new(1, 1);
 
     public ScannerSignalExecutor(
@@ -54,7 +55,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         ILogger<ScannerSignalExecutor> logger,
         IMarketFeedSubscriptionManager? subscriptionManager = null,
         IMarketRealtimePublisher? realtime = null,
-        IPortfolioService? portfolioService = null)
+        IPortfolioService? portfolioService = null,
+        ISignalScoringWorkflow? scoringWorkflow = null)
     {
         _settings = settings;
         _executionAdapter = executionAdapter;
@@ -71,6 +73,7 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         _logger = logger;
         _subscriptionManager = subscriptionManager;
         _realtime = realtime;
+        _scoringWorkflow = scoringWorkflow;
     }
 
     public async Task<int> ExecuteConfirmedCandidatesAsync(ScannerRunRecord run, CancellationToken ct = default)
@@ -308,6 +311,16 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
             StrikeRegime.StandardBreakout, entry, 1m, 0m, 0m, 0m, 0m, 0, 0m, lotSize,
             1m, rawLots, 60, 0.02m, hardSlPct, rr, $"Scanner {scannerId}");
 
+        // Step 2: AI Scoring Workflow Step (Semantic Kernel LLM with deterministic fallback).
+        var aiResult = _scoringWorkflow is not null
+            ? await _scoringWorkflow.ScoreScannerSignalAsync(scannerId, c, contract, ct)
+            : new AiEnrichmentResult(
+                true,
+                ComputeConfidenceScore(c, entry, sl, t1),
+                [$"Scanner: {scannerId}", c.Explanation],
+                UsedFallback: true,
+                FallbackReason: "ISignalScoringWorkflow not configured");
+
         // Approval-required path (LIVE safe default, or PAPER with auto-paper off, or forceApproval):
         // Create HITL proposal (Status = Notified) and ask user in Telegram + Dashboard UI.
         if (!shouldAutoExecute)
@@ -329,13 +342,19 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
             }
 
             var ttlMinutes = cfg.ExecutionMode == ExecutionMode.Live ? 5 : 15;
-            var rationale = portfolioWarning is null
-                ? new[] { $"Scanner: {scannerId}", c.Explanation }
-                : new[] { $"Scanner: {scannerId}", c.Explanation, portfolioWarning };
+            var rationaleList = new List<string>(aiResult.SummaryRationale);
+            if (!rationaleList.Any(r => r.Contains(scannerId, StringComparison.OrdinalIgnoreCase)))
+            {
+                rationaleList.Insert(0, $"Scanner: {scannerId}");
+            }
+            if (portfolioWarning is not null)
+            {
+                rationaleList.Add(portfolioWarning);
+            }
             var hitlProposal = new TradeProposal(
                 Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
-                entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
-                rationale,
+                entry, sl, t1, sl, maxRisk, aiResult.ConfidenceScore,
+                rationaleList,
                 ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes),
                 PortfolioId: portfolioId);
 
@@ -344,8 +363,8 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
             var dailyPnl = await _redis.GetDailyPnlAsync(todayIst, ct);
             var msgId = await _telegram.SendTradeProposalAsync(hitlProposal, 0m, dailyPnl, ct);
             var notes = portfolioWarning is null
-                ? $"Awaiting approval [{modeLabel}] — Scanner {scannerId}"
-                : $"Awaiting approval [{modeLabel}] — Scanner {scannerId} | {portfolioWarning}";
+                ? $"Awaiting approval [{modeLabel}] — Scanner {scannerId} (AI {aiResult.ConfidenceScore}/10)"
+                : $"Awaiting approval [{modeLabel}] — Scanner {scannerId} (AI {aiResult.ConfidenceScore}/10) | {portfolioWarning}";
             await _proposalRepo.UpdateStatusAsync(hitlProposal.ProposalId, ProposalStatus.Notified,
                 notes, telegramMessageId: msgId, ct: ct);
             if (_realtime is not null)
@@ -358,19 +377,24 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
             }
 
             activePendingSymbols.Add(c.Symbol);
-            _logger.LogInformation("[{Mode} HITL] Queued scanner proposal {ProposalId} for {Scanner}/{Symbol} awaiting Telegram/UI approval",
-                modeLabel, hitlProposal.ProposalId, scannerId, c.Symbol);
+            _logger.LogInformation("[{Mode} HITL] Queued scanner proposal {ProposalId} for {Scanner}/{Symbol} (AI {Score}/10) awaiting Telegram/UI approval",
+                modeLabel, hitlProposal.ProposalId, scannerId, c.Symbol, aiResult.ConfidenceScore);
             return new ScannerTradeActionResult(true, "QueuedForApproval", hitlProposal.ProposalId,
                 portfolioWarning is null
-                    ? $"Queued [{modeLabel}] approval for {c.Symbol} (Telegram + Dashboard)."
-                    : $"Queued [{modeLabel}] approval for {c.Symbol}, but {portfolioWarning}");
+                    ? $"Queued [{modeLabel}] approval for {c.Symbol} (AI {aiResult.ConfidenceScore}/10, Telegram + Dashboard)."
+                    : $"Queued [{modeLabel}] approval for {c.Symbol} (AI {aiResult.ConfidenceScore}/10), but {portfolioWarning}");
         }
 
         // Auto-execution path (must transition to Notified BEFORE PreTradeRiskGate check).
+        var autoRationale = new List<string>(aiResult.SummaryRationale);
+        if (!autoRationale.Any(r => r.Contains(scannerId, StringComparison.OrdinalIgnoreCase)))
+        {
+            autoRationale.Insert(0, $"Scanner: {scannerId}");
+        }
         var proposal = new TradeProposal(
             Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
-            entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
-            [$"Scanner: {scannerId}", c.Explanation],
+            entry, sl, t1, sl, maxRisk, aiResult.ConfidenceScore,
+            autoRationale,
             ProposalStatus.Notified, nowUtc, nowUtc.AddMinutes(5),
             PortfolioId: portfolioId);
 
@@ -443,5 +467,31 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
 
         return new ScannerTradeActionResult(true, "AutoExecuted", proposal.ProposalId,
             $"Auto-executed [{modeLabel}] {c.Symbol} @ ₹{fillPrice:0.00} ({rawLots}L)");
+    }
+
+    public static int ComputeConfidenceScore(ScannerCandidateResult candidate, decimal entry, decimal sl, decimal target1)
+    {
+        var score = candidate.Score;
+        var baseTen = score.CombinedScore / 10m;
+        var risk = Math.Abs(entry - sl);
+        var reward = Math.Abs(target1 - entry);
+        var rr = risk > 0m ? reward / risk : 1m;
+
+        var adjustment = 0m;
+        if (score.VolumeScore >= 75m) adjustment += 0.6m;
+        else if (score.VolumeScore < 35m) adjustment -= 0.5m;
+
+        if (score.LiquidityScore >= 80m) adjustment += 0.4m;
+        else if (score.LiquidityScore < 40m) adjustment -= 0.5m;
+
+        if (score.DataCoveragePct >= 90m) adjustment += 0.3m;
+        else if (score.DataCoveragePct < 65m) adjustment -= 0.6m;
+
+        if (rr >= 2.0m) adjustment += 0.5m;
+        else if (rr < 1.2m) adjustment -= 0.5m;
+
+        if (candidate.Quality == DataQualityStatus.Provisional) adjustment -= 0.5m;
+
+        return (int)Math.Clamp(Math.Round(baseTen + adjustment, MidpointRounding.AwayFromZero), 1m, 10m);
     }
 }

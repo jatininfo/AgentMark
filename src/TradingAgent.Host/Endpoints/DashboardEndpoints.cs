@@ -129,6 +129,11 @@ public static class DashboardEndpoints
             });
         });
 
+        read.MapGet("/version", (IHostEnvironment env, IClock clock) =>
+        {
+            return Results.Ok(ServiceVersionProvider.GetSnapshot(env.EnvironmentName, clock.UtcNow));
+        });
+
         read.MapGet("/positions", async (
             int? limit,
             IPositionMonitor monitor,

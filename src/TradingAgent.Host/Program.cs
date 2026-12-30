@@ -178,17 +178,42 @@ builder.Services.AddSingleton<DhanOrderUpdateWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DhanOrderUpdateWorker>());
 builder.Services.AddSingleton<IMarketFeedStatus, MarketFeedStatusAdapter>();
 
-// Strategy (strictly isolated from AI, Telegram, and Broker HTTP clients).
-builder.Services.AddSingleton<IStrategy>(sp =>
+// Plug-and-play Strategies (strictly isolated from AI, Telegram, and Broker HTTP clients).
+Func<IServiceProvider, Func<string, string>> buildUnderlyingResolver = sp =>
 {
     var scripMaster = sp.GetRequiredService<IDhanScripMasterService>();
     var tradingOpt = sp.GetRequiredService<IOptions<TradingOptions>>().Value;
-    return new VSqueezeOptionStrategy(
-        sp.GetRequiredService<IOptions<StrategyOptions>>(),
-        sp.GetRequiredService<IVixProvider>(),
-        sp.GetRequiredService<IOptionChainSnapshotStore>(),
-        sp.GetRequiredService<ILogger<VSqueezeOptionStrategy>>(),
-        secId => scripMaster.GetBySecurityId(secId)?.UnderlyingSymbol ?? tradingOpt.PrimaryUnderlying);
+    return secId => scripMaster.GetBySecurityId(secId)?.UnderlyingSymbol ?? tradingOpt.PrimaryUnderlying;
+};
+
+builder.Services.AddSingleton<IStrategy>(sp => new VSqueezeOptionStrategy(
+    sp.GetRequiredService<IOptions<StrategyOptions>>(),
+    sp.GetRequiredService<IVixProvider>(),
+    sp.GetRequiredService<IOptionChainSnapshotStore>(),
+    sp.GetRequiredService<ILogger<VSqueezeOptionStrategy>>(),
+    buildUnderlyingResolver(sp)));
+
+builder.Services.AddSingleton<IStrategy>(sp => new VwapMomentumStrategy(
+    sp.GetRequiredService<IOptions<StrategyOptions>>(),
+    sp.GetRequiredService<IVixProvider>(),
+    sp.GetRequiredService<ILogger<VwapMomentumStrategy>>(),
+    buildUnderlyingResolver(sp)));
+
+builder.Services.AddSingleton<IStrategy>(sp => new OpeningRangeBreakoutStrategy(
+    sp.GetRequiredService<IOptions<StrategyOptions>>(),
+    sp.GetRequiredService<IVixProvider>(),
+    sp.GetRequiredService<ILogger<OpeningRangeBreakoutStrategy>>(),
+    buildUnderlyingResolver(sp)));
+
+builder.Services.AddSingleton<IStrategyRegistry>(sp =>
+{
+    var mux = sp.GetRequiredService<StackExchange.Redis.IConnectionMultiplexer>();
+    const string key = "agentmark:strategy_toggles";
+    return new StrategyRegistry(
+        sp.GetServices<IStrategy>(),
+        sp.GetRequiredService<ILogger<StrategyRegistry>>(),
+        async _ => (string?)await mux.GetDatabase().StringGetAsync(key),
+        async (json, _) => await mux.GetDatabase().StringSetAsync(key, json));
 });
 
 // Execution & Risk (runtime-switchable Paper vs. Live routing — Paper NEVER dispatches broker orders).
@@ -240,6 +265,7 @@ builder.Services.AddSingleton<IPortfolioContextProvider, PortfolioContextProvide
 builder.Services.AddSingleton<IMarketContextProvider, MarketContextProvider>();
 builder.Services.AddSingleton<INewsContextProvider, NullNewsContextProvider>();
 builder.Services.AddSingleton<IAiEnrichmentAgent, SemanticKernelEnrichmentAgent>();
+builder.Services.AddSingleton<ISignalScoringWorkflow, SignalScoringWorkflow>();
 
 // Telegram HITL & background sweeper.
 builder.Services.AddSingleton<TelegramHitlService>();
@@ -362,6 +388,31 @@ builder.Services.AddHostedService<UniversalEngineSchedulerWorker>();
 var app = builder.Build();
 
 app.UseCors("DashboardCors");
+
+app.UseExceptionHandler(errApp =>
+{
+    errApp.Run(async context =>
+    {
+        var feature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
+        var ex = feature?.Error;
+        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("GlobalExceptionHandler");
+        if (ex is not null)
+        {
+            logger.LogError(ex, "Unhandled exception on {Method} {Path}", context.Request.Method, context.Request.Path);
+        }
+
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = ex?.Message ?? "An unexpected server error occurred.",
+            detail = ex?.InnerException?.Message ?? ex?.GetType().Name,
+            exceptionType = ex?.GetType().Name ?? "Exception",
+            path = context.Request.Path.Value,
+            generatedAtUtc = DateTime.UtcNow
+        });
+    });
+});
 
 // Wire live tick listeners (Redis LTP cache + AdaptivePositionMonitor + throttled MarketMap SignalR push).
 var pipeline = app.Services.GetRequiredService<MarketDataPipeline>();

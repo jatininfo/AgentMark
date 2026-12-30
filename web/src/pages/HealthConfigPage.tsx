@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, HeartPulse, RefreshCw, ShieldAlert, Wallet, XCircle, AlertTriangle, MinusCircle } from 'lucide-react';
+import { CheckCircle2, HeartPulse, Layers, RefreshCw, ShieldAlert, Wallet, XCircle, AlertTriangle, MinusCircle } from 'lucide-react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import type { ConfigResponse, FundsResponse, HealthResponse } from '../types';
+import type { ConfigResponse, FundsResponse, HealthResponse, SystemVersionResponse } from '../types';
 import { api } from '../lib/api';
 import { formatInr } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
@@ -21,6 +21,7 @@ interface Props {
   health?: HealthResponse;
   funds?: FundsResponse;
   config?: ConfigResponse;
+  versionInfo?: SystemVersionResponse;
   nowMs: number;
   busyAction: string | null;
   onRefreshHealth: () => void;
@@ -41,6 +42,7 @@ export const HealthConfigPage: React.FC<Props> = ({
   health,
   funds,
   config,
+  versionInfo,
   nowMs,
   busyAction,
   onRefreshHealth,
@@ -322,6 +324,55 @@ export const HealthConfigPage: React.FC<Props> = ({
               <TimestampBadge utc={funds.capturedAtUtc} nowMs={nowMs} prefix="Captured" />
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Service Versions & Incremental Build */}
+      <div className="card">
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h2 className="card-title"><Layers size={15} className="info" /> Service Versions &amp; Incremental Build</h2>
+            <div className="card-subtitle">
+              Frontend <span className="mono">v{__APP_VERSION__}</span> · Backend{' '}
+              <span className="mono">{versionInfo ? `v${versionInfo.version}` : 'loading…'}</span>
+              {versionInfo ? ` · ${versionInfo.runtime} (${versionInfo.environment})` : ''}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="badge blue mono">UI Build #{__BUILD_NUMBER__}</span>
+            {versionInfo && <span className="badge green mono">API Build #{versionInfo.buildNumber}</span>}
+          </div>
+        </div>
+        <div style={{ overflowX: 'auto' }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Service / Module</th>
+                <th>Role</th>
+                <th>Version</th>
+                <th>Build #</th>
+                <th>Assembly / Artifact</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="mono" style={{ fontWeight: 600 }}>AgentMark.Dashboard</td>
+                <td>Frontend React + Vite UI</td>
+                <td className="mono">v{__APP_VERSION__}</td>
+                <td><span className="badge blue mono">#{__BUILD_NUMBER__}</span></td>
+                <td className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Built {__BUILD_TIME_UTC__}</td>
+              </tr>
+              {(versionInfo?.services ?? []).map((svc) => (
+                <tr key={svc.name}>
+                  <td className="mono" style={{ fontWeight: 600 }}>{svc.name}</td>
+                  <td>{svc.role}</td>
+                  <td className="mono">v{svc.version}</td>
+                  <td><span className="badge green mono">#{svc.buildNumber}</span></td>
+                  <td className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{svc.assemblyVersion}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 

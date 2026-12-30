@@ -81,15 +81,22 @@ export const ProposalsPage: React.FC<Props> = ({ data, overview, nowMs, busyProp
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <RadialGauge
-              value={p.aiConfidenceScore}
-              max={10}
-              size={76}
-              strokeWidth={7}
-              color={p.aiConfidenceScore >= 7 ? 'var(--green)' : p.aiConfidenceScore >= 5 ? 'var(--amber)' : 'var(--red)'}
-              centerLabel={`${p.aiConfidenceScore}/10`}
-              subLabel="AI"
-            />
+            {(() => {
+              const aiScore = p.aiConfidenceScore > 10
+                ? Math.min(10, Math.max(1, Math.round(p.aiConfidenceScore / 10)))
+                : Math.min(10, Math.max(1, p.aiConfidenceScore));
+              return (
+                <RadialGauge
+                  value={aiScore}
+                  max={10}
+                  size={76}
+                  strokeWidth={7}
+                  color={aiScore >= 7 ? 'var(--green)' : aiScore >= 5 ? 'var(--amber)' : 'var(--red)'}
+                  centerLabel={`${aiScore}/10`}
+                  subLabel="AI"
+                />
+              );
+            })()}
             <RadialGauge
               value={remainingSec}
               max={totalSec}
@@ -314,7 +321,9 @@ export const ProposalsPage: React.FC<Props> = ({ data, overview, nowMs, busyProp
                         ₹{p.entryPrice.toFixed(1)} / <span className="neg">{p.hardSlPrice.toFixed(1)}</span> / <span className="pos">{p.target1Price.toFixed(1)}</span>
                       </td>
                       <td className="num mono">{formatInr(p.maxRiskInr)}</td>
-                      <td className="center mono">{p.aiConfidenceScore}/10</td>
+                      <td className="center mono">
+                        {(p.aiConfidenceScore > 10 ? Math.min(10, Math.max(1, Math.round(p.aiConfidenceScore / 10))) : Math.min(10, Math.max(1, p.aiConfidenceScore)))}/10
+                      </td>
                       <td><span className={`badge ${STATUS_BADGE[p.status] ?? ''}`}>{p.status}</span></td>
                       <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.createdAtUtc)}</td>
                       <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(p.decidedAtUtc)}</td>

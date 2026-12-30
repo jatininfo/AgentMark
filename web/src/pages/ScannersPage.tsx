@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, Play, Plus, Radar, ShieldCheck, X, Zap } from 'lucide-react';
+import { Cpu, Eye, Play, Plus, Radar, ShieldCheck, X, Zap } from 'lucide-react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   QUALITY_NAMES,
@@ -9,6 +9,7 @@ import {
   type ScannerCandidateResult,
   type ScannerRunRecord,
   type ScannerSummaryItem,
+  type StrategyDescriptorItem,
   type WatchlistDto,
 } from '../typesUniversal';
 import { formatInr, formatIstDateTime, formatPrice } from '../lib/format';
@@ -17,6 +18,7 @@ import { ExpandableCard } from '../components/ExpandableCard';
 
 interface Props {
   scanners: ScannerSummaryItem[];
+  strategies?: StrategyDescriptorItem[];
   watchlists: WatchlistDto[];
   lastRun?: ScannerRunRecord | null;
   nowMs: number;
@@ -24,6 +26,7 @@ interface Props {
   takingCandidateId?: string | null;
   onRunScanner: (scannerId: string) => void;
   onToggleScanner: (scannerId: string, enabled: boolean) => void;
+  onToggleStrategy?: (strategyId: string, enabled: boolean) => void;
   onInspectRun: (runId: string) => void;
   onAddToWatchlist: (watchlistId: string, candidate: ScannerCandidateResult, scannerId: string) => void;
   onTakeCall?: (candidate: ScannerCandidateResult, scannerId: string, forceApproval?: boolean) => void;
@@ -35,6 +38,7 @@ const statusBadgeClass = (s: string) =>
 
 export const ScannersPage: React.FC<Props> = ({
   scanners,
+  strategies = [],
   watchlists,
   lastRun,
   nowMs,
@@ -42,6 +46,7 @@ export const ScannersPage: React.FC<Props> = ({
   takingCandidateId,
   onRunScanner,
   onToggleScanner,
+  onToggleStrategy,
   onInspectRun,
   onAddToWatchlist,
   onTakeCall,
@@ -66,6 +71,68 @@ export const ScannersPage: React.FC<Props> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Plug-and-Play Strategies Section */}
+      {strategies.length > 0 && (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Cpu size={15} className="pos" />
+              <strong>{strategies.length} Plug-and-Play Strategies</strong>
+              <span className="badge green">
+                {strategies.filter((st) => st.enabled).length} ENABLED
+              </span>
+              <span className="badge blue">AI SCORED PIPELINE</span>
+            </div>
+            <div className="card-subtitle">
+              Enable or disable modular candle strategies in real time — all signals route through AI Scoring &amp; Risk Gate
+            </div>
+          </div>
+          <div className="grid-kpi" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))' }}>
+            {strategies.map((st) => (
+              <div
+                key={st.strategyId}
+                className="card"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  background: 'var(--bg-subtle)',
+                  borderColor: st.enabled ? 'rgba(16, 185, 129, 0.35)' : 'var(--border-subtle)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className="badge blue">{st.category}</span>
+                      <span className="mono muted" style={{ fontSize: 10.5 }}>v{st.version} · {String(st.timeframe)}</span>
+                    </div>
+                    <h3 style={{ margin: '6px 0 2px', fontSize: 14, fontWeight: 700 }}>{st.displayName}</h3>
+                    <div className="mono muted" style={{ fontSize: 10.5 }}>{st.strategyId}</div>
+                  </div>
+                  {onToggleStrategy && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${st.enabled ? 'btn-primary' : ''}`}
+                      onClick={() => onToggleStrategy(st.strategyId, !st.enabled)}
+                      title="Enable or disable this strategy on closed candles"
+                    >
+                      {st.enabled ? 'ON' : 'OFF'}
+                    </button>
+                  )}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', flex: 1 }}>{st.description}</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+                  <span className="mono">Signals today: <strong>{st.signalsGeneratedToday}</strong></span>
+                  <span className="muted" style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={st.lastOutcomeReason ?? undefined}>
+                    {st.lastOutcomeReason ?? 'Awaiting closed candle'}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Header & Category Filter */}
       <div className="card" style={{ padding: '12px 16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>

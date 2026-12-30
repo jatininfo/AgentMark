@@ -1,7 +1,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-COPY Directory.Build.props Directory.Packages.props ./
+COPY Directory.Build.props Directory.Packages.props BUILD_NUMBER ./
 COPY src/TradingAgent.Domain/*.csproj src/TradingAgent.Domain/
 COPY src/TradingAgent.DhanClient/*.csproj src/TradingAgent.DhanClient/
 COPY src/TradingAgent.MarketData/*.csproj src/TradingAgent.MarketData/
@@ -16,8 +16,9 @@ COPY src/TradingAgent.Host/*.csproj src/TradingAgent.Host/
 
 RUN dotnet restore src/TradingAgent.Host/TradingAgent.Host.csproj
 
+ARG BUILD_NUMBER=""
 COPY src/ src/
-RUN dotnet publish src/TradingAgent.Host/TradingAgent.Host.csproj -c Release -o /app/publish --no-restore
+RUN if [ -n "$BUILD_NUMBER" ]; then dotnet publish src/TradingAgent.Host/TradingAgent.Host.csproj -c Release -o /app/publish --no-restore -p:BuildNumber="$BUILD_NUMBER"; else dotnet publish src/TradingAgent.Host/TradingAgent.Host.csproj -c Release -o /app/publish --no-restore; fi
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app

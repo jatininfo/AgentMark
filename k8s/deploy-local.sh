@@ -17,10 +17,11 @@ if [[ "${CONTEXT}" != "docker-desktop" ]]; then
 fi
 
 if [[ "${SKIP_BUILD}" != "--skip-build" ]]; then
-  echo "==> Building Docker image ${IMAGE_TAG}..."
-  docker build -t "${IMAGE_TAG}" -f Dockerfile .
-  echo "==> Building Dashboard image ${DASHBOARD_IMAGE_TAG}..."
-  docker build -t "${DASHBOARD_IMAGE_TAG}" -f web/Dockerfile ./web
+  BUILD_NUMBER="$("${REPO_ROOT}/scripts/bump-build.sh")"
+  echo "==> Building Docker image ${IMAGE_TAG} (v1.0.${BUILD_NUMBER})..."
+  docker build --build-arg BUILD_NUMBER="${BUILD_NUMBER}" -t "${IMAGE_TAG}" -f Dockerfile .
+  echo "==> Building Dashboard image ${DASHBOARD_IMAGE_TAG} (v1.0.${BUILD_NUMBER})..."
+  docker build --build-arg BUILD_NUMBER="${BUILD_NUMBER}" -t "${DASHBOARD_IMAGE_TAG}" -f web/Dockerfile ./web
 fi
 
 echo "==> Ensuring namespace trading-agent exists..."

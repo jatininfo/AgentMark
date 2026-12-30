@@ -8,6 +8,7 @@ using TradingAgent.Agent.Plugins;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
+using TradingAgent.Domain.Universal;
 
 namespace TradingAgent.Agent;
 
@@ -135,16 +136,7 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _logger.LogWarning("Semantic Kernel enrichment timed out after {TimeoutSeconds}s; using deterministic fallback", _options.TimeoutSeconds);
-            return new AiEnrichmentResult(
-                true,
-                7,
-                [
-                    FallbackMessage,
-                    $"{signal.SqueezeBarsCount}-bar Squeeze breakout on {signal.Rvol:0.0}x RVOL",
-                    signal.OiCatalystReason
-                ],
-                UsedFallback: true,
-                FallbackReason: "Timeout");
+            return BuildDeterministicFallback(signal, contract, $"Timeout after {_options.TimeoutSeconds}s");
         }
         catch (Exception ex)
         {
@@ -152,6 +144,128 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
             return BuildDeterministicFallback(signal, contract, ex.Message);
         }
     }
+
+    public async Task<AiEnrichmentResult> EnrichScannerCandidateAsync(
+        string scannerId,
+        ScannerCandidateResult candidate,
+        SelectedContract contract,
+        CancellationToken ct = default)
+    {
+        var kernel = GetOrCreateKernel();
+        if (kernel is null)
+        {
+            return BuildDeterministicScannerFallback(scannerId, candidate, contract, "AI enrichment disabled or API key not configured");
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _options.TimeoutSeconds)));
+
+        try
+        {
+            var chat = kernel.GetRequiredService<IChatCompletionService>();
+            var history = new ChatHistory();
+            history.AddSystemMessage("""
+                You are a quantitative NSE risk analyst reviewing a deterministic market scanner trade setup.
+                Use the provided read-only tools to check portfolio margin, daily P&L, VIX regime, and news.
+                Never alter prices, strikes, or lot sizes.
+                Respond strictly as raw JSON matching this schema:
+                {
+                  "approvedForNotification": true,
+                  "confidenceScore": 1-10 integer,
+                  "summaryRationale": ["concise bullet 1", "concise bullet 2", "concise bullet 3"]
+                }
+                """);
+
+            history.AddUserMessage(JsonSerializer.Serialize(new
+            {
+                ScannerId = scannerId,
+                candidate.Symbol,
+                candidate.Direction,
+                candidate.ReferencePrice,
+                candidate.StopLoss,
+                candidate.Target1,
+                candidate.RewardRisk,
+                Quality = candidate.Quality.ToString(),
+                candidate.Score,
+                candidate.Explanation,
+                Contract = new
+                {
+                    contract.TradingSymbol,
+                    contract.RecommendedLots,
+                    contract.LotSize,
+                    contract.HardSlPct,
+                    contract.TargetOneRrRatio
+                }
+            }));
+
+            var executionSettings = new OpenAIPromptExecutionSettings
+            {
+                Temperature = 0.1,
+                MaxTokens = 300,
+                FunctionChoiceBehavior = FunctionChoiceBehavior.Auto()
+            };
+
+            var response = await chat.GetChatMessageContentAsync(history, executionSettings, kernel, timeoutCts.Token);
+            var parsed = ParseStructuredResponse(response.Content);
+            if (parsed is not null)
+            {
+                return parsed;
+            }
+
+            return BuildDeterministicScannerFallback(scannerId, candidate, contract, "Malformed AI JSON response");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("Semantic Kernel scanner enrichment timed out after {TimeoutSeconds}s; using deterministic fallback", _options.TimeoutSeconds);
+            return BuildDeterministicScannerFallback(scannerId, candidate, contract, $"Timeout after {_options.TimeoutSeconds}s");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Semantic Kernel scanner enrichment failed; falling back deterministically");
+            return BuildDeterministicScannerFallback(scannerId, candidate, contract, ex.Message);
+        }
+    }
+
+    public static int ComputeDeterministicScannerScore(ScannerCandidateResult candidate, SelectedContract contract)
+    {
+        var score = candidate.Score;
+        var baseTen = score.CombinedScore / 10m;
+        var rr = candidate.RewardRisk ?? contract.TargetOneRrRatio;
+
+        var adjustment = 0m;
+        if (score.VolumeScore >= 75m) adjustment += 0.6m;
+        else if (score.VolumeScore < 35m) adjustment -= 0.5m;
+
+        if (score.LiquidityScore >= 80m) adjustment += 0.4m;
+        else if (score.LiquidityScore < 40m) adjustment -= 0.5m;
+
+        if (score.DataCoveragePct >= 90m) adjustment += 0.3m;
+        else if (score.DataCoveragePct < 65m) adjustment -= 0.6m;
+
+        if (rr >= 2.0m) adjustment += 0.5m;
+        else if (rr < 1.2m) adjustment -= 0.5m;
+
+        if (candidate.Quality == DataQualityStatus.Provisional) adjustment -= 0.5m;
+
+        return (int)Math.Clamp(Math.Round(baseTen + adjustment, MidpointRounding.AwayFromZero), 1m, 10m);
+    }
+
+    private static AiEnrichmentResult BuildDeterministicScannerFallback(
+        string scannerId,
+        ScannerCandidateResult candidate,
+        SelectedContract contract,
+        string reason) =>
+        new(
+            ApprovedForNotification: true,
+            ConfidenceScore: ComputeDeterministicScannerScore(candidate, contract),
+            SummaryRationale:
+            [
+                $"Scanner: {scannerId}",
+                candidate.Explanation,
+                $"Score {candidate.Score.CombinedScore:0.0}/100 · Coverage {candidate.Score.DataCoveragePct:0}% · R:R 1:{(candidate.RewardRisk ?? contract.TargetOneRrRatio):0.00}"
+            ],
+            UsedFallback: true,
+            FallbackReason: reason);
 
     public static AiEnrichmentResult? ParseStructuredResponse(string? content)
     {
@@ -193,10 +307,30 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
         }
     }
 
+    public static int ComputeDeterministicScore(SignalEvent signal, SelectedContract contract)
+    {
+        decimal score = 5.0m;
+        if (signal.Rvol >= 2.0m) score += 1.5m;
+        else if (signal.Rvol >= 1.5m) score += 1.0m;
+        else if (signal.Rvol >= 1.2m) score += 0.5m;
+
+        if (signal.SqueezeBarsCount >= 6) score += 1.0m;
+        else if (signal.SqueezeBarsCount >= 3) score += 0.5m;
+
+        if (Math.Abs(contract.Delta) is >= 0.35m and <= 0.65m) score += 0.75m;
+        if (contract.BidAskSpreadPct <= 0.015m) score += 0.75m;
+        else if (contract.BidAskSpreadPct > 0.04m) score -= 1.0m;
+
+        if (contract.TargetOneRrRatio >= 2.0m) score += 0.5m;
+        if (signal.Vix5DaySlope > 0.10m) score -= 0.5m;
+
+        return (int)Math.Clamp(Math.Round(score, MidpointRounding.AwayFromZero), 1m, 10m);
+    }
+
     private AiEnrichmentResult BuildDeterministicFallback(SignalEvent signal, SelectedContract contract, string reason) =>
         new(
             ApprovedForNotification: true,
-            ConfidenceScore: 7,
+            ConfidenceScore: ComputeDeterministicScore(signal, contract),
             SummaryRationale:
             [
                 $"{signal.SqueezeBarsCount}-bar TTM Squeeze breakout on {signal.Rvol:0.0}x RVOL vs VWAP ₹{signal.SessionVwap:0.00}",

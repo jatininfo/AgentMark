@@ -6,5 +6,13 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
+    <BuildNumberFile>$(MSBuildThisFileDirectory)BUILD_NUMBER</BuildNumberFile>
+    <BuildNumber Condition="'$(BuildNumber)' == '' and '$(BUILD_NUMBER)' != ''">$(BUILD_NUMBER)</BuildNumber>
+    <BuildNumber Condition="'$(BuildNumber)' == '' and Exists('$(BuildNumberFile)')">$([System.IO.File]::ReadAllText('$(BuildNumberFile)').Trim())</BuildNumber>
+    <BuildNumber Condition="'$(BuildNumber)' == ''">1</BuildNumber>
+    <VersionPrefix>1.0.$(BuildNumber)</VersionPrefix>
+    <AssemblyVersion>1.0.$(BuildNumber).0</AssemblyVersion>
+    <FileVersion>1.0.$(BuildNumber).0</FileVersion>
+    <InformationalVersion>1.0.$(BuildNumber)</InformationalVersion>
   </PropertyGroup>
 </Project>

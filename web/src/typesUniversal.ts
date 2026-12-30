@@ -15,6 +15,20 @@ export interface ProviderRegistryEntry {
   isConfigured: boolean;
 }
 
+export interface StrategyDescriptorItem {
+  strategyId: string;
+  displayName: string;
+  category: string;
+  description: string;
+  version: string;
+  timeframe: string | number;
+  enabled: boolean;
+  signalsGeneratedToday: number;
+  lastEvaluatedAtUtc: string | null;
+  lastSignalAtUtc: string | null;
+  lastOutcomeReason: string | null;
+}
+
 export interface NewsSentiment {
   symbol?: string | null;
   overallSentiment: number;

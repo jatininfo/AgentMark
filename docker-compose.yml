@@ -36,6 +36,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        BUILD_NUMBER: ${BUILD_NUMBER:-}
     container_name: trading-agent-host
     restart: unless-stopped
     depends_on:
@@ -58,6 +60,8 @@ services:
     build:
       context: ./web
       dockerfile: Dockerfile
+      args:
+        BUILD_NUMBER: ${BUILD_NUMBER:-1}
     container_name: trading-agent-dashboard
     restart: unless-stopped
     depends_on:

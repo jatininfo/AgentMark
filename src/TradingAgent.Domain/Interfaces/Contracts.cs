@@ -92,12 +92,43 @@ public interface IVixProvider
     Task RefreshAsync(CancellationToken ct = default);
 }
 
+public sealed record StrategyDescriptor(
+    string StrategyId,
+    string DisplayName,
+    string Category,
+    string Description,
+    string Version,
+    CandleTimeframe Timeframe,
+    bool Enabled,
+    int SignalsGeneratedToday,
+    DateTime? LastEvaluatedAtUtc,
+    DateTime? LastSignalAtUtc,
+    string? LastOutcomeReason);
+
 public interface IStrategy
 {
     string Name { get; }
+    string StrategyId => Name;
+    string DisplayName => Name;
+    string Category => "Intraday";
+    string Description => "Plug-and-play candle strategy module.";
+    string Version => "1.0.0";
+    CandleTimeframe Timeframe => CandleTimeframe.FiveMinutes;
+    bool EnabledByDefault => true;
+
     SignalEvent? EvaluateCandleClose(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap);
     StrategyEvaluationResult EvaluateWithDiagnostics(Candle closedCandle, IReadOnlyList<Candle> candleHistory, decimal sessionVwap) =>
         new(EvaluateCandleClose(closedCandle, candleHistory, sessionVwap), null);
+}
+
+public interface IStrategyRegistry
+{
+    IReadOnlyList<StrategyDescriptor> GetStrategies();
+    StrategyDescriptor? GetStrategy(string strategyId);
+    bool IsEnabled(string strategyId);
+    StrategyDescriptor SetEnabled(string strategyId, bool enabled);
+    IReadOnlyList<IStrategy> GetEnabledStrategies();
+    void RecordEvaluation(string strategyId, DateTime utcNow, bool signalGenerated, string? outcomeReason = null);
 }
 
 public sealed record StrikeSelectionResult(SelectedContract? Contract, string? FailureReason);
@@ -115,6 +146,24 @@ public interface IDynamicStrikeSelector
 public interface IAiEnrichmentAgent
 {
     Task<AiEnrichmentResult> EnrichAsync(SignalEvent signal, SelectedContract contract, CancellationToken ct = default);
+
+    Task<AiEnrichmentResult> EnrichScannerCandidateAsync(
+        string scannerId,
+        TradingAgent.Domain.Universal.ScannerCandidateResult candidate,
+        SelectedContract contract,
+        CancellationToken ct = default)
+        => Task.FromResult(new AiEnrichmentResult(
+            true,
+            Math.Clamp((int)Math.Round(candidate.Score.CombinedScore / 10m, MidpointRounding.AwayFromZero), 1, 10),
+            [candidate.Explanation],
+            UsedFallback: true,
+            FallbackReason: "Scanner AI enrichment not overridden"));
+}
+
+public interface ISignalScoringWorkflow
+{
+    Task<AiEnrichmentResult> ScoreStrategySignalAsync(SignalEvent signal, SelectedContract contract, CancellationToken ct = default);
+    Task<AiEnrichmentResult> ScoreScannerSignalAsync(string scannerId, TradingAgent.Domain.Universal.ScannerCandidateResult candidate, SelectedContract contract, CancellationToken ct = default);
 }
 
 public interface IPortfolioContextProvider

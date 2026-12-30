@@ -21,6 +21,10 @@ public sealed class VSqueezeOptionStrategy : IStrategy
     private readonly Func<string, string> _underlyingResolver;
 
     public string Name => _options.Name;
+    public string DisplayName => "V-Squeeze Option Breakout";
+    public string Category => "Volatility Squeeze";
+    public string Description => "5m Bollinger/Keltner squeeze breakout aligned with Session VWAP, RVOL, VIX regime, and 15m OI unwinding.";
+    public string Version => "1.0.0";
 
     public VSqueezeOptionStrategy(
         IOptions<StrategyOptions> options,

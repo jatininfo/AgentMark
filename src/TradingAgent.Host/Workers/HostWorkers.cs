@@ -14,7 +14,8 @@ namespace TradingAgent.Host.Workers;
 public sealed class StrategyExecutionWorker : BackgroundService
 {
     private readonly ICandleFeed _candleFeed;
-    private readonly IStrategy _strategy;
+    private readonly IReadOnlyList<IStrategy> _strategies;
+    private readonly IStrategyRegistry? _strategyRegistry;
     private readonly IProposalOrchestrator _orchestrator;
     private readonly IPositionMonitor _positionMonitor;
     private readonly IStrategySignalLogRepository _signalLogRepo;
@@ -24,16 +25,18 @@ public sealed class StrategyExecutionWorker : BackgroundService
 
     public StrategyExecutionWorker(
         ICandleFeed candleFeed,
-        IStrategy strategy,
+        IEnumerable<IStrategy> strategies,
         IProposalOrchestrator orchestrator,
         IPositionMonitor positionMonitor,
         IStrategySignalLogRepository signalLogRepo,
         IOptions<TradingOptions> tradingOptions,
         ILogger<StrategyExecutionWorker> logger,
-        IExecutionSettingsService? executionSettings = null)
+        IExecutionSettingsService? executionSettings = null,
+        IStrategyRegistry? strategyRegistry = null)
     {
         _candleFeed = candleFeed;
-        _strategy = strategy;
+        _strategies = strategies.ToList();
+        _strategyRegistry = strategyRegistry;
         _orchestrator = orchestrator;
         _positionMonitor = positionMonitor;
         _signalLogRepo = signalLogRepo;
@@ -44,7 +47,7 @@ public sealed class StrategyExecutionWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("StrategyExecutionWorker listening for closed 5-minute candles");
+        _logger.LogInformation("StrategyExecutionWorker listening for closed 5-minute candles ({Count} registered strategies)", _strategies.Count);
 
         await foreach (var candle in _candleFeed.ClosedCandles.ReadAllAsync(stoppingToken))
         {
@@ -57,21 +60,43 @@ public sealed class StrategyExecutionWorker : BackgroundService
                 await _positionMonitor.OnFuturesCandleCloseAsync(candle, ema9, stoppingToken);
 
                 var vwap = _candleFeed.GetSessionVwap(candle.SecurityId);
-                var eval = _strategy.EvaluateWithDiagnostics(candle, history, vwap);
-                if (eval.Signal is not null)
+                var activeStrategies = _strategyRegistry is not null
+                    ? _strategyRegistry.GetEnabledStrategies()
+                    : _strategies;
+
+                foreach (var strategy in activeStrategies)
                 {
-                    // ProposalOrchestrator persists the final outcome (PASSED with ProposalId or downstream skip reason).
-                    await _orchestrator.HandleSignalAsync(eval.Signal, stoppingToken);
-                }
-                else if (eval.AuditLog is not null)
-                {
-                    var mode = (_executionSettings?.Current.ExecutionMode ?? _tradingOptions.ExecutionMode).ToString().ToUpperInvariant();
-                    await _signalLogRepo.AddAsync(eval.AuditLog with { ExecutionMode = mode }, stoppingToken);
+                    var evaluatedAtUtc = candle.OpenTimeUtc.AddMinutes(5);
+                    try
+                    {
+                        var eval = strategy.EvaluateWithDiagnostics(candle, history, vwap);
+                        if (eval.Signal is not null)
+                        {
+                            _strategyRegistry?.RecordEvaluation(strategy.StrategyId, evaluatedAtUtc, true, $"Signal: {eval.Signal.Direction}");
+                            // ProposalOrchestrator runs ISignalScoringWorkflow and persists the final outcome.
+                            await _orchestrator.HandleSignalAsync(eval.Signal, stoppingToken);
+                        }
+                        else if (eval.AuditLog is not null)
+                        {
+                            _strategyRegistry?.RecordEvaluation(strategy.StrategyId, evaluatedAtUtc, false, eval.AuditLog.OutcomeReason);
+                            var mode = (_executionSettings?.Current.ExecutionMode ?? _tradingOptions.ExecutionMode).ToString().ToUpperInvariant();
+                            await _signalLogRepo.AddAsync(eval.AuditLog with { ExecutionMode = mode }, stoppingToken);
+                        }
+                        else
+                        {
+                            _strategyRegistry?.RecordEvaluation(strategy.StrategyId, evaluatedAtUtc, false, "No signal");
+                        }
+                    }
+                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        _logger.LogError(ex, "Error evaluating strategy {StrategyId} on closed candle {SecId}", strategy.StrategyId, candle.SecurityId);
+                        _strategyRegistry?.RecordEvaluation(strategy.StrategyId, evaluatedAtUtc, false, $"Error: {ex.Message}");
+                    }
                 }
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
-                _logger.LogError(ex, "Error evaluating closed candle for securityId={SecId}", candle.SecurityId);
+                _logger.LogError(ex, "Error processing closed candle for securityId={SecId}", candle.SecurityId);
             }
         }
     }

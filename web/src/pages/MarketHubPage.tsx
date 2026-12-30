@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BarChart3, Calendar, Compass, Layers, LineChart as LineChartIcon, Table2, TrendingUp } from 'lucide-react';
+import { AlertTriangle, BarChart3, Calendar, Compass, Layers, LineChart as LineChartIcon, Table2, TrendingUp } from 'lucide-react';
 import {
   Area,
   Bar,
@@ -20,12 +20,19 @@ import { formatCompactNumber, formatIstTime, formatPrice } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
 
+interface BackendErrorItem {
+  source: string;
+  message: string;
+  exceptionType?: string;
+}
+
 interface Props {
-  indices?: MarketIndicesResponse;
-  breadth?: BreadthResponse;
-  oiMovers?: { items: OiMoverItem[]; note?: string; generatedAtUtc: string };
+  indices?: MarketIndicesResponse & { errors?: BackendErrorItem[]; error?: string | null };
+  breadth?: BreadthResponse & { error?: string | null };
+  oiMovers?: { items: OiMoverItem[]; note?: string; error?: string | null; generatedAtUtc: string };
   symbolAnalytics?: {
     symbol: string;
+    error?: string | null;
     candles?: Array<{
       timestampUtc: string;
       open: number;
@@ -59,10 +66,11 @@ interface Props {
     }>;
     generatedAtUtc: string;
   };
+  queryErrors?: Array<{ source: string; error: unknown }>;
   nowMs: number;
 }
 
-export const MarketHubPage: React.FC<Props> = ({ indices, breadth, oiMovers, symbolAnalytics, nowMs }) => {
+export const MarketHubPage: React.FC<Props> = ({ indices, breadth, oiMovers, symbolAnalytics, queryErrors, nowMs }) => {
   const [smcView, setSmcView] = useState<'chart' | 'table'>('chart');
   const b = breadth?.breadth;
   const dmaChart = b
@@ -87,8 +95,47 @@ export const MarketHubPage: React.FC<Props> = ({ indices, breadth, oiMovers, sym
       : interp === 'Short Covering' ? 'blue'
       : interp === 'Long Unwinding' ? 'amber' : '';
 
+  const allErrors: Array<{ source: string; message: string }> = [];
+  for (const qe of queryErrors ?? []) {
+    const msg = qe.error instanceof Error ? qe.error.message : String(qe.error);
+    allErrors.push({ source: qe.source, message: msg });
+  }
+  for (const be of indices?.errors ?? []) {
+    allErrors.push({ source: `Indices (${be.source})`, message: be.exceptionType ? `[${be.exceptionType}] ${be.message}` : be.message });
+  }
+  if (breadth?.error) {
+    allErrors.push({ source: 'Market Breadth', message: breadth.error });
+  }
+  if (oiMovers?.error) {
+    allErrors.push({ source: 'OI Movers', message: oiMovers.error });
+  }
+  if (symbolAnalytics?.error) {
+    allErrors.push({ source: `Candles & SMC (${symbolAnalytics.symbol})`, message: symbolAnalytics.error });
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {allErrors.length > 0 && (
+        <div
+          className="card"
+          style={{
+            borderColor: 'rgba(239, 68, 68, 0.5)',
+            background: 'rgba(239, 68, 68, 0.08)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#f87171', fontWeight: 600, fontSize: 13 }}>
+            <AlertTriangle size={15} /> Market Hub Errors ({allErrors.length})
+          </div>
+          {allErrors.map((e, idx) => (
+            <div key={idx} className="mono" style={{ fontSize: 12, color: 'var(--text-primary)', wordBreak: 'break-word' }}>
+              <strong>{e.source}:</strong> {e.message}
+            </div>
+          ))}
+        </div>
+      )}
       {/* Indices & Trading Session */}
       <div className="grid-kpi">
         {(indices?.indices ?? []).map((idx) => (

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   FolderPlus,
   LayoutGrid,
   Pencil,
@@ -49,6 +50,12 @@ export interface MarketMapStockItem {
   sparkline: MarketMapSparkPoint[];
 }
 
+export interface MarketMapErrorItem {
+  source: string;
+  message: string;
+  exceptionType?: string;
+}
+
 export interface MarketMapResponse {
   basket: string;
   basketId?: string | null;
@@ -56,6 +63,8 @@ export interface MarketMapResponse {
   baskets: MarketMapBasketOption[];
   items: MarketMapStockItem[];
   count: number;
+  errors?: MarketMapErrorItem[];
+  error?: string | null;
   generatedAtUtc: string;
 }
 
@@ -96,6 +105,7 @@ export interface SymbolSuggestion {
 
 interface Props {
   data?: MarketMapResponse;
+  error?: unknown;
   liveQuotes?: Record<string, { ltp: number; utc: string }>;
   selectedBasket: string;
   onSelectBasket: (basket: string) => void;
@@ -107,6 +117,7 @@ interface Props {
 
 export const MarketMapPage: React.FC<Props> = ({
   data,
+  error,
   liveQuotes,
   selectedBasket,
   onSelectBasket,
@@ -127,6 +138,7 @@ export const MarketMapPage: React.FC<Props> = ({
   const [newBasketDesc, setNewBasketDesc] = useState('');
   const [editingName, setEditingName] = useState('');
   const [busyBasket, setBusyBasket] = useState(false);
+  const [basketError, setBasketError] = useState<string | null>(null);
 
   // Symbol autosuggestion state
   const [symbolQuery, setSymbolQuery] = useState('');
@@ -136,15 +148,16 @@ export const MarketMapPage: React.FC<Props> = ({
 
   const loadBaskets = async () => {
     try {
-      const res = await api.get<{ predefined: PredefinedBasket[]; userBaskets: UserBasket[] }>('/api/v1/market/baskets');
+      const res = await api.get<{ predefined: PredefinedBasket[]; userBaskets: UserBasket[]; error?: string | null }>('/api/v1/market/baskets');
       setPredefinedBaskets(res.predefined ?? []);
       setUserBaskets(res.userBaskets ?? []);
+      setBasketError(res.error ?? null);
       if (!activeEditBasketId && res.userBaskets?.length) {
         setActiveEditBasketId(res.userBaskets[0].basketId);
         setEditingName(res.userBaskets[0].name);
       }
-    } catch {
-      // Non-fatal
+    } catch (err) {
+      setBasketError(err instanceof Error ? err.message : 'Failed to load baskets');
     }
   };
 
@@ -203,8 +216,9 @@ export const MarketMapPage: React.FC<Props> = ({
           `/api/v1/market/symbols/search?q=${encodeURIComponent(symbolQuery.trim())}&limit=12`
         );
         setSuggestions(res.items ?? []);
-      } catch {
+      } catch (err) {
         setSuggestions([]);
+        setBasketError(err instanceof Error ? err.message : 'Symbol search failed');
       } finally {
         setSearchingSymbols(false);
       }
@@ -367,8 +381,43 @@ export const MarketMapPage: React.FC<Props> = ({
   const liveCount = liveMergedItems.filter((i) => i.quality === 'Valid').length;
   const editingBasket = userBaskets.find((b) => b.basketId === activeEditBasketId);
 
+  const mapErrors: Array<{ source: string; message: string }> = [];
+  if (error) {
+    mapErrors.push({ source: 'Market Map API', message: error instanceof Error ? error.message : String(error) });
+  }
+  if (basketError) {
+    mapErrors.push({ source: 'Baskets', message: basketError });
+  }
+  for (const be of data?.errors ?? []) {
+    mapErrors.push({ source: be.source, message: be.exceptionType ? `[${be.exceptionType}] ${be.message}` : be.message });
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {mapErrors.length > 0 && (
+        <div
+          className="card"
+          style={{
+            borderColor: 'rgba(239, 68, 68, 0.5)',
+            background: 'rgba(239, 68, 68, 0.08)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#f87171', fontWeight: 600, fontSize: 13 }}>
+            <AlertTriangle size={15} /> Market Map Errors &amp; Diagnostics ({mapErrors.length})
+          </div>
+          {mapErrors.slice(0, 12).map((e, idx) => (
+            <div key={idx} className="mono" style={{ fontSize: 12, color: 'var(--text-primary)', wordBreak: 'break-word' }}>
+              <strong>{e.source}:</strong> {e.message}
+            </div>
+          ))}
+          {mapErrors.length > 12 && (
+            <div className="muted" style={{ fontSize: 11 }}>…and {mapErrors.length - 12} more error(s).</div>
+          )}
+        </div>
+      )}
       {showManage && (
         <div className="card" style={{ borderColor: 'rgba(56, 189, 248, 0.35)' }}>
           <div className="card-header">

@@ -157,6 +157,24 @@ export interface HealthResponse {
   dependencies: DependencyCheck[];
 }
 
+export interface ServiceVersionItem {
+  name: string;
+  role: string;
+  version: string;
+  buildNumber: string;
+  assemblyVersion: string;
+}
+
+export interface SystemVersionResponse {
+  application: string;
+  version: string;
+  buildNumber: string;
+  runtime: string;
+  environment: string;
+  checkedAtUtc: string;
+  services: ServiceVersionItem[];
+}
+
 export interface OpenPosition {
   positionId: string;
   proposalId: string;

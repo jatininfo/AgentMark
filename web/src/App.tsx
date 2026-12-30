@@ -44,6 +44,7 @@ import type {
   PositionsResponse,
   ProposalsResponse,
   SignalsResponse,
+  SystemVersionResponse,
 } from './types';
 import type {
   BacktestRunResult,
@@ -58,6 +59,7 @@ import type {
   ScannerCandidateResult,
   ScannerRunRecord,
   ScannerSummaryItem,
+  StrategyDescriptorItem,
   WatchlistDto,
   WatchlistItemDto,
 } from './typesUniversal';
@@ -109,7 +111,7 @@ const UME_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'ume-market', label: 'Market Hub & SMC', icon: <BarChart3 size={16} /> },
   { id: 'ume-market-map', label: 'Market Map', icon: <LayoutGrid size={16} /> },
   { id: 'ume-nse-mcp', label: 'NSE MCP & Bhavcopy', icon: <Database size={16} /> },
-  { id: 'ume-scanners', label: 'Scanners (12)', icon: <Radar size={16} /> },
+  { id: 'ume-scanners', label: 'Scanners & Strategies', icon: <Radar size={16} /> },
   { id: 'ume-intel', label: 'News & Macro', icon: <Globe size={16} /> },
   { id: 'ume-watchlists', label: 'Watchlists & Backtest', icon: <Trophy size={16} /> },
   { id: 'ume-admin', label: 'Providers & Admin', icon: <Database size={16} /> },
@@ -127,7 +129,7 @@ const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   'ume-market': { title: 'Market Hub, Breadth, Volume Profile & SMC', subtitle: 'NSE trading calendar, DMA participation, POC/VAH/VAL, SMC outputs & OI movers' },
   'ume-market-map': { title: 'Market Map — Live Basket Cards', subtitle: 'Responsive heatmap cards by Nifty, Bank Nifty, or Watchlists with real-time quotes & mini price charts' },
   'ume-nse-mcp': { title: 'Official NSE MCP & Bhavcopy Data', subtitle: 'Free mcp.nseindia.in EOD bhavcopy history, breadth, corporate actions, delayed quotes & tool discovery' },
-  'ume-scanners': { title: 'Universal Market Scanners (12)', subtitle: 'Independent, versioned scanners with freshness gating & Central Risk Engine (auto or HITL approval)' },
+  'ume-scanners': { title: 'Scanners & Plug-and-Play Strategies', subtitle: 'Enable/disable modular candle strategies & 12 independent market scanners with AI scoring' },
   'ume-intel': { title: 'News, Macro & Geopolitical Intelligence', subtitle: 'Automated official RBI/SEBI RSS, licensed news API, ECB FX, FRED macro & sentiment heatmap' },
   'ume-watchlists': { title: 'Watchlists, Accuracy & Backtesting', subtitle: 'Unified risk calculator, direction-adjusted returns & no-look-ahead-bias backtests' },
   'ume-admin': { title: 'Provider Registry & Admin', subtitle: 'Automated data provider health probes, secret references & scanner schedule toggles' },
@@ -289,6 +291,13 @@ export function App() {
     refetchInterval: 30_000,
   });
 
+  const versionQuery = useQuery({
+    queryKey: ['version'],
+    queryFn: () => api.get<SystemVersionResponse>('/api/v1/version'),
+    enabled: canRead,
+    staleTime: 60_000,
+  });
+
   const positionsQuery = useQuery({
     queryKey: ['positions'],
     queryFn: () => api.get<PositionsResponse>('/api/v1/positions?limit=100'),
@@ -396,6 +405,13 @@ export function App() {
     queryKey: ['ume-scanners'],
     queryFn: () => api.get<{ scanners: ScannerSummaryItem[]; generatedAtUtc: string }>('/api/v1/scanners'),
     enabled: canRead && (tab === 'ume-scanners' || tab === 'ume-admin'),
+    refetchInterval: 15_000,
+  });
+
+  const strategiesQuery = useQuery({
+    queryKey: ['strategies'],
+    queryFn: () => api.get<{ strategies: StrategyDescriptorItem[]; generatedAtUtc: string }>('/api/v1/strategies'),
+    enabled: canRead && tab === 'ume-scanners',
     refetchInterval: 15_000,
   });
 
@@ -712,6 +728,14 @@ export function App() {
     } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Update failed'); }
   };
 
+  const handleToggleStrategy = async (strategyId: string, enabled: boolean) => {
+    try {
+      await api.post(`/api/v1/strategies/${encodeURIComponent(strategyId)}/toggle`, { enabled });
+      queryClient.invalidateQueries({ queryKey: ['strategies'] });
+      pushToast('ok', `Strategy ${strategyId} ${enabled ? 'enabled' : 'disabled'}.`);
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Strategy toggle failed'); }
+  };
+
   const handleRefreshNews = async () => {
     setBusyAction('news');
     try {
@@ -900,6 +924,28 @@ export function App() {
               </span>
             </div>
           )}
+          <button
+            type="button"
+            onClick={() => { setTab('health'); setSidebarOpen(false); }}
+            title="View all service versions & build details"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 6,
+              width: '100%',
+              padding: '5px 8px',
+              borderRadius: 6,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-subtle)',
+              color: 'var(--text-secondary)',
+              fontSize: 11,
+              cursor: 'pointer',
+            }}
+          >
+            <span className="mono">UI v{__APP_VERSION__}</span>
+            <span className="mono">API {versionQuery.data ? `v${versionQuery.data.version}` : '…'}</span>
+          </button>
           {authQuery.data?.authRequired && authQuery.data.authenticated && (
             <button className="btn btn-sm" onClick={handleLogout}><LogOut size={12} /> Sign Out</button>
           )}
@@ -1031,6 +1077,7 @@ export function App() {
               health={healthQuery.data}
               funds={fundsQuery.data}
               config={configQuery.data}
+              versionInfo={versionQuery.data}
               nowMs={nowMs}
               busyAction={busyAction}
               onRefreshHealth={handleRefreshHealth}
@@ -1044,6 +1091,12 @@ export function App() {
               breadth={breadthQuery.data}
               oiMovers={oiMoversQuery.data}
               symbolAnalytics={symAnalyticsQuery.data}
+              queryErrors={[
+                indicesQuery.error ? { source: 'Indices (/api/v1/market/indices)', error: indicesQuery.error } : null,
+                breadthQuery.error ? { source: 'Breadth (/api/v1/market/breadth)', error: breadthQuery.error } : null,
+                oiMoversQuery.error ? { source: 'OI Movers (/api/v1/options/oi-movers)', error: oiMoversQuery.error } : null,
+                symAnalyticsQuery.error ? { source: 'Candles & SMC (/api/v1/market/candles/NIFTY)', error: symAnalyticsQuery.error } : null,
+              ].filter((x): x is { source: string; error: Error } => x !== null)}
               nowMs={nowMs}
             />
           )}
@@ -1051,6 +1104,7 @@ export function App() {
           {tab === 'ume-market-map' && (
             <MarketMapPage
               data={marketMapQuery.data}
+              error={marketMapQuery.error}
               liveQuotes={liveQuotes}
               selectedBasket={marketMapBasket}
               onSelectBasket={setMarketMapBasket}
@@ -1068,6 +1122,7 @@ export function App() {
           {tab === 'ume-scanners' && (
             <ScannersPage
               scanners={scannersQuery.data?.scanners ?? []}
+              strategies={strategiesQuery.data?.strategies ?? []}
               watchlists={watchlistsQuery.data?.items ?? []}
               lastRun={selectedRun}
               nowMs={nowMs}
@@ -1075,6 +1130,7 @@ export function App() {
               takingCandidateId={busyAction?.startsWith('take-') ? busyAction.slice(5) : null}
               onRunScanner={handleRunScanner}
               onToggleScanner={handleToggleScanner}
+              onToggleStrategy={handleToggleStrategy}
               onInspectRun={handleInspectRun}
               onAddToWatchlist={handleAddToWatchlist}
               onTakeCall={handleTakeScannerCall}

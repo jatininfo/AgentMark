@@ -24,11 +24,12 @@ if ($Context -ne "docker-desktop") {
 }
 
 if (-not $SkipBuild) {
-    Write-Host "==> Building Docker image $ImageTag ..." -ForegroundColor Cyan
-    docker build -t $ImageTag -f Dockerfile .
+    $BuildNumber = & (Join-Path $RepoRoot "scripts/bump-build.ps1")
+    Write-Host "==> Building Docker image $ImageTag (v1.0.$BuildNumber)..." -ForegroundColor Cyan
+    docker build --build-arg BUILD_NUMBER=$BuildNumber -t $ImageTag -f Dockerfile .
     if ($LASTEXITCODE -ne 0) { throw "Docker build failed for trading-agent." }
-    Write-Host "==> Building Dashboard image $DashboardImageTag ..." -ForegroundColor Cyan
-    docker build -t $DashboardImageTag -f web/Dockerfile ./web
+    Write-Host "==> Building Dashboard image $DashboardImageTag (v1.0.$BuildNumber)..." -ForegroundColor Cyan
+    docker build --build-arg BUILD_NUMBER=$BuildNumber -t $DashboardImageTag -f web/Dockerfile ./web
     if ($LASTEXITCODE -ne 0) { throw "Docker build failed for dashboard." }
 }
 

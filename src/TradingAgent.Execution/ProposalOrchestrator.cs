@@ -31,6 +31,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
     private readonly IMarketRealtimePublisher? _realtime;
     private readonly IClock _clock;
     private readonly IPortfolioService? _portfolioService;
+    private readonly ISignalScoringWorkflow? _scoringWorkflow;
     private readonly ILogger<ProposalOrchestrator> _logger;
     private readonly SemaphoreSlim _slotLock = new(1, 1);
 
@@ -55,13 +56,15 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         ILogger<ProposalOrchestrator> logger,
         IExecutionSettingsService? executionSettings = null,
         IMarketRealtimePublisher? realtime = null,
-        IPortfolioService? portfolioService = null)
+        IPortfolioService? portfolioService = null,
+        ISignalScoringWorkflow? scoringWorkflow = null)
     {
         _dhanRestClient = dhanRestClient;
         _scripMaster = scripMaster;
         _strikeSelector = strikeSelector;
         _sizingService = sizingService;
         _aiAgent = aiAgent;
+        _scoringWorkflow = scoringWorkflow;
         _proposalRepo = proposalRepo;
         _auditRepo = auditRepo;
         _signalLogRepo = signalLogRepo;
@@ -159,8 +162,10 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         }
         var contract = selection.Contract;
 
-        // Invoke Semantic Kernel AI enrichment ONLY after deterministic signal & strike selection.
-        var aiResult = await _aiAgent.EnrichAsync(signal, contract, ct);
+        // Step 2: AI Scoring Workflow Step (Semantic Kernel LLM with deterministic fallback).
+        var aiResult = _scoringWorkflow is not null
+            ? await _scoringWorkflow.ScoreStrategySignalAsync(signal, contract, ct)
+            : await _aiAgent.EnrichAsync(signal, contract, ct);
 
         var entryPrice = contract.Ltp;
         var hardSlPrice = Math.Round(entryPrice * (1m - contract.HardSlPct), 2);
@@ -191,7 +196,7 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
 
         await _proposalRepo.CreateAsync(proposal, ct);
         await LogSignalOutcomeAsync(
-            signal, true, "PASSED", $"Selected {contract.TradingSymbol} ({contract.Regime})",
+            signal, true, "PASSED", $"Selected {contract.TradingSymbol} ({contract.Regime}) | AI {aiResult.ConfidenceScore}/10",
             proposal.ProposalId, entryPrice, hardSlPrice, target1Price, contract.TargetOneRrRatio, ct);
 
         // Subscribe live feed to selected option contract for slippage checks & position monitoring.
