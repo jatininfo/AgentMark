@@ -145,6 +145,7 @@ export function App() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<TabId>('overview');
   const [timeframe, setTimeframe] = useState<string>('5m');
+  const [marketSymbol, setMarketSymbol] = useState<string>('');
   const [perfStrategy, setPerfStrategy] = useState<string>('all');
   const [perfMode, setPerfMode] = useState<string>('all');
   const [marketMapBasket, setMarketMapBasket] = useState<string>('NIFTY50');
@@ -314,15 +315,19 @@ export function App() {
   });
 
   const candlesQuery = useQuery({
-    queryKey: ['candles', timeframe],
-    queryFn: () => api.get<CandlesResponse>(`/api/v1/candles?timeframe=${timeframe}&limit=160`),
+    queryKey: ['candles', marketSymbol, timeframe],
+    queryFn: () =>
+      api.get<CandlesResponse>(
+        `/api/v1/candles?symbol=${encodeURIComponent(marketSymbol)}&timeframe=${timeframe}&limit=160`
+      ),
     enabled: canRead && tab === 'market',
     refetchInterval: 10_000,
   });
 
   const optionChainQuery = useQuery({
-    queryKey: ['option-chain'],
-    queryFn: () => api.get<OptionChainResponse>('/api/v1/option-chain'),
+    queryKey: ['option-chain', marketSymbol],
+    queryFn: () =>
+      api.get<OptionChainResponse>(`/api/v1/option-chain?symbol=${encodeURIComponent(marketSymbol)}`),
     enabled: canRead && tab === 'market',
     refetchInterval: 15_000,
   });
@@ -1062,11 +1067,14 @@ export function App() {
             <MarketDataPage
               candles={candlesQuery.data}
               optionChain={optionChainQuery.data}
+              symbol={marketSymbol}
+              onSymbolChange={setMarketSymbol}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
               nowMs={nowMs}
               onSync={handleSync}
               busyAction={busyAction}
+              error={candlesQuery.error ?? optionChainQuery.error}
             />
           )}
 

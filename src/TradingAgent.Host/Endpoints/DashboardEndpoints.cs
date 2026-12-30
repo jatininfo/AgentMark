@@ -9,6 +9,8 @@ using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
 using TradingAgent.Host.Services;
 using TradingAgent.Host.Workers;
+using TradingAgent.Intelligence;
+using TradingAgent.Scanners;
 using TradingAgent.Strategies;
 
 namespace TradingAgent.Host.Endpoints;
@@ -623,19 +625,41 @@ public static class DashboardEndpoints
             });
         });
 
-        read.MapGet("/candles", (
+        read.MapGet("/candles", async (
+            string? symbol,
             string? timeframe,
             int? limit,
             IOptions<TradingOptions> tradingOpt,
             IOptions<StrategyOptions> strategyOpt,
             IDhanScripMasterService scripMaster,
             ICandleFeed candleFeed,
+            IScannerDataAccessor dataAccessor,
+            PublicYahooFinanceClient yahoo,
             IPositionMonitor monitor,
-            IClock clock) =>
+            IClock clock,
+            CancellationToken ct) =>
         {
             var nowUtc = clock.UtcNow;
             var todayIst = IstTime.TodayIst(nowUtc);
-            var activeFut = scripMaster.GetCurrentMonthFuture(tradingOpt.Value.PrimaryUnderlying, todayIst);
+            var requestedUnderlying = string.IsNullOrWhiteSpace(symbol)
+                ? tradingOpt.Value.PrimaryUnderlying
+                : UnderlyingScoreCalculator.NormalizeUnderlyingSymbol(symbol);
+            if (string.IsNullOrWhiteSpace(requestedUnderlying))
+            {
+                requestedUnderlying = tradingOpt.Value.PrimaryUnderlying;
+            }
+
+            var activeFut = scripMaster.GetCurrentMonthFuture(requestedUnderlying, todayIst);
+            var eqScrip = activeFut is null
+                ? scripMaster.AllInstruments.FirstOrDefault(i =>
+                    i.Exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
+                    && i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
+                    && (i.TradingSymbol.Equals(requestedUnderlying, StringComparison.OrdinalIgnoreCase)
+                        || i.TradingSymbol.Equals($"{requestedUnderlying}-EQ", StringComparison.OrdinalIgnoreCase)
+                        || i.SymbolName.Equals(requestedUnderlying, StringComparison.OrdinalIgnoreCase)))
+                : null;
+            var resolvedScrip = activeFut ?? eqScrip;
+
             var tf = timeframe?.Trim().ToLowerInvariant() switch
             {
                 "1m" => CandleTimeframe.OneMinute,
@@ -649,23 +673,53 @@ public static class DashboardEndpoints
                 _ => "5m"
             };
 
-            if (activeFut is null)
+            IReadOnlyList<Candle> history = resolvedScrip is not null
+                ? candleFeed.GetHistory(resolvedScrip.SecurityId, tf)
+                : Array.Empty<Candle>();
+            var vwap = resolvedScrip is not null ? candleFeed.GetSessionVwap(resolvedScrip.SecurityId) : 0m;
+            string? fallbackError = null;
+
+            if (history.Count == 0)
             {
-                return Results.Ok(new
+                try
                 {
-                    securityId = (string?)null,
-                    tradingSymbol = (string?)null,
-                    underlying = tradingOpt.Value.PrimaryUnderlying,
-                    timeframe = tfLabel,
-                    sessionVwap = 0m,
-                    candles = Array.Empty<object>(),
-                    positionLevels = Array.Empty<object>(),
-                    message = "Scrip Master not synced yet — run Sync Market Data once DhanHQ credentials are configured.",
-                    generatedAtUtc = nowUtc
-                });
+                    var normCandles = await dataAccessor.GetHistoricalCandlesAsync(
+                        requestedUnderlying,
+                        tfLabel,
+                        tf == CandleTimeframe.Daily ? 180 : 10,
+                        ct);
+                    if (normCandles.Count == 0 && tf == CandleTimeframe.Daily)
+                    {
+                        var yahooChart = await yahoo.GetDailyChartAsync(requestedUnderlying, ct);
+                        normCandles = yahooChart.Candles;
+                    }
+
+                    if (normCandles.Count > 0)
+                    {
+                        var secId = resolvedScrip?.SecurityId ?? requestedUnderlying;
+                        history = normCandles
+                            .OrderBy(nc => nc.StartTimeUtc)
+                            .Select(nc => new Candle(secId, tf, nc.Open, nc.High, nc.Low, nc.Close, nc.Volume, nc.StartTimeUtc.UtcDateTime, true))
+                            .ToList();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    fallbackError = $"{ex.GetType().Name}: {ex.Message}";
+                }
             }
 
-            var history = candleFeed.GetHistory(activeFut.SecurityId, tf);
+            if (vwap <= 0m && history.Count > 0)
+            {
+                var lastDay = IstTime.TodayIst(history[^1].OpenTimeUtc);
+                var sessionBars = history.Where(c => IstTime.TodayIst(c.OpenTimeUtc) == lastDay).ToList();
+                var volSum = sessionBars.Sum(c => (decimal)c.Volume);
+                if (volSum > 0m)
+                {
+                    vwap = sessionBars.Sum(c => ((c.High + c.Low + c.Close) / 3m) * c.Volume) / volSum;
+                }
+            }
+
             var sOpt = strategyOpt.Value;
             var take = Math.Clamp(limit ?? 150, 20, 400);
             var indicators = history.Count > 0
@@ -676,7 +730,6 @@ public static class DashboardEndpoints
                     sOpt.EmaTrendPeriod, sOpt.EmaRunnerPeriod,
                     sOpt.AtrPeriod)
                 : null;
-            var vwap = candleFeed.GetSessionVwap(activeFut.SecurityId);
 
             var startIdx = Math.Max(0, history.Count - take);
             var enriched = new List<object>(history.Count - startIdx);
@@ -717,7 +770,7 @@ public static class DashboardEndpoints
             }
 
             var positionLevels = monitor.OpenPositions
-                .Where(p => p.Underlying.Equals(tradingOpt.Value.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase))
+                .Where(p => p.Underlying.Equals(requestedUnderlying, StringComparison.OrdinalIgnoreCase))
                 .Select(p => new
                 {
                     p.TradingSymbol,
@@ -727,37 +780,107 @@ public static class DashboardEndpoints
                 })
                 .ToList();
 
+            var displayTradingSymbol = activeFut?.TradingSymbol
+                ?? eqScrip?.TradingSymbol
+                ?? $"{requestedUnderlying} ({tfLabel})";
+
             return Results.Ok(new
             {
-                securityId = activeFut.SecurityId,
-                tradingSymbol = activeFut.TradingSymbol,
-                underlying = tradingOpt.Value.PrimaryUnderlying,
+                securityId = resolvedScrip?.SecurityId,
+                tradingSymbol = displayTradingSymbol,
+                underlying = requestedUnderlying,
                 timeframe = tfLabel,
                 sessionVwap = Math.Round(vwap, 2),
                 lastCandleAtUtc = history.Count > 0 ? history[^1].OpenTimeUtc : (DateTime?)null,
                 candles = enriched,
                 positionLevels,
-                message = history.Count == 0 ? "No candles received yet (waiting for live ticks or historical warm-up)." : null,
+                message = history.Count == 0
+                    ? (fallbackError ?? $"No candles available for {requestedUnderlying} ({tfLabel}). Try 1d timeframe or Sync Market Data.")
+                    : null,
                 generatedAtUtc = nowUtc
             });
         });
 
-        read.MapGet("/option-chain", (
+        read.MapGet("/option-chain", async (
+            string? symbol,
             IOptions<TradingOptions> tradingOpt,
             IOptions<StrategyOptions> strategyOpt,
             IOptionChainSnapshotStore oiStore,
-            IClock clock) =>
+            IDhanScripMasterService scripMaster,
+            IDhanRestClient dhanRest,
+            IClock clock,
+            CancellationToken ct) =>
         {
             var nowUtc = clock.UtcNow;
-            var underlying = tradingOpt.Value.PrimaryUnderlying;
+            var underlying = string.IsNullOrWhiteSpace(symbol)
+                ? tradingOpt.Value.PrimaryUnderlying
+                : UnderlyingScoreCalculator.NormalizeUnderlyingSymbol(symbol);
+            if (string.IsNullOrWhiteSpace(underlying))
+            {
+                underlying = tradingOpt.Value.PrimaryUnderlying;
+            }
+
             var snapshot = oiStore.GetLatest(underlying);
+            string? fetchError = null;
+            if (snapshot is null)
+            {
+                try
+                {
+                    int? underlyingScrip = null;
+                    string? underlyingSeg = null;
+                    if (underlying.Equals(tradingOpt.Value.PrimaryUnderlying, StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(tradingOpt.Value.PrimarySpotSecurityId, out var primaryId))
+                    {
+                        underlyingScrip = primaryId;
+                        underlyingSeg = "IDX_I";
+                    }
+                    else if (underlying.Equals("BANKNIFTY", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(tradingOpt.Value.BankNiftySecurityId, out var bnfId))
+                    {
+                        underlyingScrip = bnfId;
+                        underlyingSeg = "IDX_I";
+                    }
+                    else
+                    {
+                        var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
+                            i.Exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
+                            && (i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) || i.Segment.Equals("I", StringComparison.OrdinalIgnoreCase))
+                            && (i.TradingSymbol.Equals(underlying, StringComparison.OrdinalIgnoreCase)
+                                || i.TradingSymbol.Equals($"{underlying}-EQ", StringComparison.OrdinalIgnoreCase)
+                                || i.SymbolName.Equals(underlying, StringComparison.OrdinalIgnoreCase)));
+                        if (scrip is not null && int.TryParse(scrip.SecurityId, out var sid))
+                        {
+                            underlyingScrip = sid;
+                            underlyingSeg = scrip.Segment.Equals("I", StringComparison.OrdinalIgnoreCase) ? "IDX_I" : "NSE_EQ";
+                        }
+                    }
+
+                    if (underlyingScrip.HasValue && underlyingSeg is not null)
+                    {
+                        var expiries = await dhanRest.GetOptionExpiryListAsync(underlyingScrip.Value, underlyingSeg, ct);
+                        if (expiries.Count > 0)
+                        {
+                            snapshot = await dhanRest.GetOptionChainAsync(underlyingScrip.Value, underlyingSeg, expiries[0], underlying, ct);
+                            if (snapshot.Strikes.Count > 0)
+                            {
+                                oiStore.RecordSnapshot(snapshot);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    fetchError = $"{ex.GetType().Name}: {ex.Message}";
+                }
+            }
+
             if (snapshot is null)
             {
                 return Results.Ok(new
                 {
                     available = false,
                     underlying,
-                    message = "No Option Chain snapshot yet (polls every 60s during 09:15–15:00 IST when DhanHQ is configured).",
+                    message = fetchError ?? $"No Option Chain snapshot available for {underlying} (requires DhanHQ credentials or F&O listing).",
                     strikes = Array.Empty<object>(),
                     generatedAtUtc = nowUtc
                 });

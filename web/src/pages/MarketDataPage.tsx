@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { CandlestickChart, Layers, RefreshCw } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, CandlestickChart, Layers, RefreshCw, Search, X } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -13,35 +13,96 @@ import {
   YAxis,
 } from 'recharts';
 import type { CandlesResponse, OptionChainResponse } from '../types';
+import { api } from '../lib/api';
 import { formatCompactNumber, formatPrice } from '../lib/format';
 import { FuturesChart } from '../components/FuturesChart';
 import { TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
+
+interface SymbolSuggestion {
+  symbol: string;
+  tradingSymbol: string;
+  displayName: string;
+}
 
 interface Props {
   candles?: CandlesResponse;
   optionChain?: OptionChainResponse;
+  symbol: string;
+  onSymbolChange: (sym: string) => void;
   timeframe: string;
   onTimeframeChange: (tf: string) => void;
   nowMs: number;
   onSync: () => void;
   busyAction: string | null;
+  error?: unknown;
 }
+
+const QUICK_SYMBOLS = [
+  { label: 'NIFTY (Near Future)', value: '' },
+  { label: 'BANKNIFTY', value: 'BANKNIFTY' },
+  { label: 'FINNIFTY', value: 'FINNIFTY' },
+  { label: 'RELIANCE', value: 'RELIANCE' },
+  { label: 'TCS', value: 'TCS' },
+  { label: 'HDFCBANK', value: 'HDFCBANK' },
+  { label: 'INFY', value: 'INFY' },
+  { label: 'GOLD', value: 'GOLD' },
+];
 
 export const MarketDataPage: React.FC<Props> = ({
   candles,
   optionChain,
+  symbol,
+  onSymbolChange,
   timeframe,
   onTimeframeChange,
   nowMs,
   onSync,
   busyAction,
+  error,
 }) => {
   const [showEma, setShowEma] = useState(true);
   const [showBands, setShowBands] = useState(true);
   const [showVwap, setShowVwap] = useState(true);
   const [strikeRange, setStrikeRange] = useState<number>(10); // 0 = All
   const [showExtendedCols, setShowExtendedCols] = useState(false);
+
+  const [inputSym, setInputSym] = useState(symbol);
+  const [suggestions, setSuggestions] = useState<SymbolSuggestion[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+
+  useEffect(() => {
+    setInputSym(symbol);
+  }, [symbol]);
+
+  useEffect(() => {
+    const q = inputSym.trim();
+    if (!q || !showSuggestions) {
+      setSuggestions([]);
+      return;
+    }
+    const handle = setTimeout(async () => {
+      try {
+        const res = await api.get<{ items: SymbolSuggestion[] }>(`/api/v1/market/symbols/search?q=${encodeURIComponent(q)}&limit=10`);
+        setSuggestions(res.items ?? []);
+      } catch {
+        setSuggestions([]);
+      }
+    }, 180);
+    return () => clearTimeout(handle);
+  }, [inputSym, showSuggestions]);
+
+  const activeUnderlying = candles?.underlying || optionChain?.underlying || symbol || 'NIFTY';
+  const { getScore } = useUnderlyingScores([activeUnderlying]);
+
+  const applySymbol = (next: string) => {
+    const clean = next.trim().toUpperCase();
+    setInputSym(clean);
+    setShowSuggestions(false);
+    onSymbolChange(clean);
+  };
 
   const rvolSeries = (candles?.candles ?? []).slice(-45).map((c) => ({
     label: new Date(c.timeUtc).toLocaleTimeString('en-IN', {
@@ -114,17 +175,124 @@ export const MarketDataPage: React.FC<Props> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Futures Candlestick Chart with Fullscreen */}
+      {Boolean(error) && (
+        <div className="card" style={{ borderColor: 'rgba(239,68,68,0.5)', background: 'rgba(239,68,68,0.08)', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <AlertTriangle size={15} className="neg" />
+          <span className="mono" style={{ fontSize: 12 }}>{error instanceof Error ? error.message : String(error)}</span>
+        </div>
+      )}
+
+      {/* Dynamic Underlying Selector Bar */}
+      <div className="card" style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              applySymbol(inputSym);
+            }}
+            style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, flex: '1 1 320px', maxWidth: 480 }}
+          >
+            <div style={{ position: 'relative', flex: 1 }}>
+              <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+              <input
+                className="input mono"
+                style={{ width: '100%', paddingLeft: 30, paddingRight: 28 }}
+                placeholder="Enter symbol (default: NIFTY Near Future)…"
+                value={inputSym}
+                onFocus={() => setShowSuggestions(true)}
+                onChange={(e) => {
+                  setInputSym(e.target.value.toUpperCase());
+                  setShowSuggestions(true);
+                }}
+              />
+              {inputSym && (
+                <button
+                  type="button"
+                  onClick={() => applySymbol('')}
+                  title="Reset to NIFTY Near Future"
+                  style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0 }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+              {showSuggestions && suggestions.length > 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    left: 0,
+                    right: 0,
+                    zIndex: 40,
+                    background: '#0f172a',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: 8,
+                    maxHeight: 220,
+                    overflowY: 'auto',
+                    boxShadow: '0 10px 25px rgba(0,0,0,0.45)',
+                  }}
+                >
+                  {suggestions.map((sg) => (
+                    <button
+                      key={`${sg.symbol}-${sg.tradingSymbol}`}
+                      type="button"
+                      onClick={() => applySymbol(sg.symbol)}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '7px 10px',
+                        background: 'transparent',
+                        border: 'none',
+                        borderBottom: '1px solid rgba(148,163,184,0.08)',
+                        color: 'var(--text-primary)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: 12,
+                      }}
+                    >
+                      <strong className="mono">{sg.symbol}</strong>
+                      <span className="muted" style={{ fontSize: 11 }}>{sg.displayName}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button type="submit" className="btn btn-sm btn-primary">Load</button>
+          </form>
+
+          <UnderlyingScoreBars score={getScore(activeUnderlying)} compact />
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+          <span className="muted" style={{ fontSize: 11 }}>Quick:</span>
+          {QUICK_SYMBOLS.map((qs) => {
+            const active = symbol.toUpperCase() === qs.value.toUpperCase();
+            return (
+              <button
+                key={qs.label}
+                type="button"
+                className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+                onClick={() => applySymbol(qs.value)}
+              >
+                {qs.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Candlestick Chart with Fullscreen */}
       <ExpandableCard
         title={
           <>
             <CandlestickChart size={15} className="info" />
-            {candles?.tradingSymbol ?? `${candles?.underlying ?? 'NIFTY'} Futures`} ({timeframe})
+            {candles?.tradingSymbol ?? `${activeUnderlying} Near Future`} ({timeframe})
           </>
         }
         subtitle={
           <>
-            Session VWAP: <strong className="mono info">{candles?.sessionVwap ? `₹${formatPrice(candles.sessionVwap)}` : '—'}</strong> ·
+            Underlying: <strong className="mono">{activeUnderlying}</strong> · Session VWAP:{' '}
+            <strong className="mono info">{candles?.sessionVwap ? `₹${formatPrice(candles.sessionVwap)}` : '—'}</strong> ·
             Amber <span className="mono warn">SQ</span> dots mark Bollinger inside Keltner Squeeze bars
           </>
         }
@@ -144,17 +312,24 @@ export const MarketDataPage: React.FC<Props> = ({
           </>
         }
       >
-        {() =>
+        {(isFullscreen) =>
           !candles || candles.candles.length === 0 ? (
             <div className="empty-state" style={{ minHeight: 280, justifyContent: 'center' }}>
               <CandlestickChart size={28} className="muted" />
-              <span>{candles?.message ?? 'No candle data loaded yet.'}</span>
-              <button className="btn btn-sm" disabled={busyAction !== null} onClick={onSync}>
-                <RefreshCw size={12} /> Sync Scrip Master & Warm Up
-              </button>
+              <span>{candles?.message ?? `No candle data loaded for ${activeUnderlying}.`}</span>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {timeframe !== '1d' && (
+                  <button className="btn btn-sm btn-primary" onClick={() => onTimeframeChange('1d')}>
+                    Switch to Daily (1d)
+                  </button>
+                )}
+                <button className="btn btn-sm" disabled={busyAction !== null} onClick={onSync}>
+                  <RefreshCw size={12} /> Sync Scrip Master &amp; Warm Up
+                </button>
+              </div>
             </div>
           ) : (
-            <FuturesChart data={candles} showEma={showEma} showBands={showBands} showVwap={showVwap} />
+            <FuturesChart data={candles} showEma={showEma} showBands={showBands} showVwap={showVwap} height={isFullscreen ? 560 : 380} />
           )
         }
       </ExpandableCard>

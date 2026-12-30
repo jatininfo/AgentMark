@@ -17,9 +17,10 @@ interface Props {
   showEma: boolean;
   showBands: boolean;
   showVwap: boolean;
+  height?: number;
 }
 
-export const FuturesChart: React.FC<Props> = ({ data, showEma, showBands, showVwap }) => {
+export const FuturesChart: React.FC<Props> = ({ data, showEma, showBands, showVwap, height = 380 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
 
@@ -50,7 +51,8 @@ export const FuturesChart: React.FC<Props> = ({ data, showEma, showBands, showVw
         vertLine: { color: 'rgba(56, 189, 248, 0.45)', style: LineStyle.Dashed },
         horzLine: { color: 'rgba(56, 189, 248, 0.45)', style: LineStyle.Dashed },
       },
-      height: 360,
+      width: el.clientWidth > 0 ? el.clientWidth : undefined,
+      height,
     });
     chartRef.current = chart;
 
@@ -225,7 +227,7 @@ export const FuturesChart: React.FC<Props> = ({ data, showEma, showBands, showVw
       chart.remove();
       chartRef.current = null;
     };
-  }, [data, showEma, showBands, showVwap]);
+  }, [data, showEma, showBands, showVwap, height]);
 
-  return <div ref={containerRef} style={{ width: '100%', height: 360 }} />;
+  return <div ref={containerRef} style={{ width: '100%', height }} />;
 };
