@@ -8,6 +8,8 @@ using TradingAgent.Domain.Universal;
 using TradingAgent.Host.Services;
 using TradingAgent.Scanners;
 
+using System.Collections.Concurrent;
+
 namespace TradingAgent.Host.Endpoints;
 
 public sealed record CreateWatchlistRequest(string Name, string? Description = null);
@@ -20,6 +22,8 @@ public sealed record RiskCalcRequest(decimal EntryPremium, decimal? StopPoints, 
 
 public static class UniversalEngineEndpoints
 {
+    private static readonly ConcurrentDictionary<string, (DateTime ExpiresUtc, List<(DateTimeOffset t, decimal p)> Points)> _sparklineCache = new(StringComparer.OrdinalIgnoreCase);
+
     public static WebApplication MapUniversalEngineEndpoints(this WebApplication app)
     {
         var read = app.MapGroup("/api/v1").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: false));
@@ -179,21 +183,36 @@ public static class UniversalEngineEndpoints
                 var sparkline = new List<object>();
                 if (fetchSeries)
                 {
-                    await seriesSem.WaitAsync(ct);
-                    try
+                    List<(DateTimeOffset t, decimal p)> basePoints;
+                    if (_sparklineCache.TryGetValue(sym, out var cached) && cached.ExpiresUtc > nowUtc)
                     {
-                        var candles = await data.GetHistoricalCandlesAsync(sym, "1d", 14, ct);
-                        foreach (var c in candles.TakeLast(15))
-                        {
-                            sparkline.Add(new { t = c.StartTimeUtc, p = c.Close });
-                        }
-                        if (liveLtp is > 0m && (candles.Count == 0 || candles[^1].Close != liveLtp.Value))
-                        {
-                            sparkline.Add(new { t = nowUtc, p = liveLtp.Value });
-                        }
+                        basePoints = cached.Points;
                     }
-                    catch { /* Leave sparkline empty if history unavailable */ }
-                    finally { seriesSem.Release(); }
+                    else
+                    {
+                        basePoints = [];
+                        await seriesSem.WaitAsync(ct);
+                        try
+                        {
+                            var candles = await data.GetHistoricalCandlesAsync(sym, "1d", 14, ct);
+                            foreach (var c in candles.TakeLast(15))
+                            {
+                                basePoints.Add((c.StartTimeUtc, c.Close));
+                            }
+                            _sparklineCache[sym] = (nowUtc.AddMinutes(5), basePoints);
+                        }
+                        catch { /* Leave sparkline empty if history unavailable */ }
+                        finally { seriesSem.Release(); }
+                    }
+
+                    foreach (var pt in basePoints)
+                    {
+                        sparkline.Add(new { t = pt.t, p = pt.p });
+                    }
+                    if (liveLtp is > 0m && (basePoints.Count == 0 || basePoints[^1].p != liveLtp.Value))
+                    {
+                        sparkline.Add(new { t = nowUtc, p = liveLtp.Value });
+                    }
                 }
 
                 return new

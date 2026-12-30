@@ -125,6 +125,7 @@ public sealed class PortfolioEntity
     public DateTime CreatedAtUtc { get; set; }
     public DateTime? ArchivedAtUtc { get; set; }
     public decimal MaxRiskInr { get; set; }
+    public bool IsSelected { get; set; }
 }
 
 public sealed class PortfolioLedgerEntryEntity

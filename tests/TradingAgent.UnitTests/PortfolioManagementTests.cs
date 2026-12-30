@@ -89,4 +89,50 @@ public sealed class PortfolioManagementTests
         var contract = new SelectedContract("42528", "NIFTY 25800 CE", "NIFTY", new DateOnly(2026, 12, 31), 6, 25800m, TradeDirection.LongCE, false, StrikeRegime.StandardBreakout, 100m, 0.58m, 0.001m, -12m, 10m, 14m, 200_000, 0.002m, 65, 1.5m, 2, 20, 0.08m, 0.16m, 1.5m, "Test");
         return new TradeProposal(Guid.NewGuid(), Guid.NewGuid(), "NIFTY", TradeDirection.LongCE, contract, 130, 1, 100m, 84m, 124m, 25700m, 2080m, 8, ["b1"], ProposalStatus.Notified, now.AddMinutes(-3), now.AddMinutes(2));
     }
+
+    [Fact]
+    public async Task AdaptivePositionMonitor_ShortSpotPosition_TriggersTargetOnDropAndComputesPositivePnl()
+    {
+        var now = new DateTime(2026, 12, 25, 5, 0, 0, DateTimeKind.Utc);
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(now);
+
+        var redis = Substitute.For<IRedisStateService>();
+        var exec = Substitute.For<IExecutionAdapter>();
+        exec.PlaceOrderAsync(Arg.Any<OrderRequest>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                var req = ci.Arg<OrderRequest>();
+                return new OrderResult(true, req.CorrelationId, "PAPER-EX1", BrokerOrderStatus.Traded, req.Price, req.Quantity, null, false);
+            });
+
+        var posRepo = Substitute.For<IPositionRepository>();
+        var monitor = new AdaptivePositionMonitor(
+            exec,
+            posRepo,
+            Substitute.For<IOrderAuditRepository>(),
+            redis,
+            Substitute.For<ITelegramHitlService>(),
+            Options.Create(new RiskOptions()),
+            Options.Create(new DhanOptions()),
+            Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper }),
+            clock,
+            NullLogger<AdaptivePositionMonitor>.Instance);
+
+        // Short spot setup: Entry=100, SL=105, Target1=90 (Target1 < HardSl)
+        var pos = new PositionState(
+            Guid.NewGuid(), Guid.NewGuid(), "RELIANCE", "RELIANCE", "RELIANCE", "RELIANCE",
+            TradeDirection.ShortPE, 100m, 10, 10, 10, 105m, 100m, 105m, 90m,
+            0.05m, 60, 0.02m, now, null, false, false, false, StrategyName: "ORB_SCAN", ExecutionMode: "PAPER");
+
+        await monitor.RegisterPositionAsync(pos);
+
+        // Price drops to 90 -> hits Target1, closes single-lot position with +100 INR profit
+        await monitor.OnOptionTickAsync(new Tick("RELIANCE", 90m, 1000, now.AddSeconds(10), 89.9m, 90.1m));
+
+        Assert.Empty(monitor.OpenPositions);
+        await posRepo.Received().UpsertAsync(
+            Arg.Is<PositionState>(p => p.IsClosed && p.RealizedPnlInr == 100m && p.ExitReason == ExitReason.TargetOnePartial),
+            Arg.Any<CancellationToken>());
+    }
 }

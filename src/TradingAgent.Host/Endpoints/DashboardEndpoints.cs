@@ -155,8 +155,10 @@ public static class DashboardEndpoints
                 var lastTickUtc = monitor.GetLastTickUtc(p.OptionSecurityId);
                 var ltpAgeSec = lastTickUtc.HasValue ? Math.Round(Math.Max(0, (nowUtc - lastTickUtc.Value).TotalSeconds), 0) : (double?)null;
                 var currentPx = ltp ?? p.EntryPrice;
-                var unrealized = (currentPx - p.EntryPrice) * p.RemainingQuantity;
-                var retPct = p.EntryPrice > 0m ? (currentPx - p.EntryPrice) / p.EntryPrice * 100m : 0m;
+                var isShortSpot = p.Target1Price > 0m && p.HardSlPrice > 0m && p.Target1Price < p.HardSlPrice;
+                var signedDelta = isShortSpot ? p.EntryPrice - currentPx : currentPx - p.EntryPrice;
+                var unrealized = signedDelta * p.RemainingQuantity;
+                var retPct = p.EntryPrice > 0m ? signedDelta / p.EntryPrice * 100m : 0m;
                 var elapsedMin = Math.Max(0, (nowUtc - p.OpenedAtUtc).TotalMinutes);
                 var timeStopPct = p.TimeStopMinutes > 0 ? Math.Min(100, elapsedMin / p.TimeStopMinutes * 100) : 0;
                 totalUnrealized += unrealized;
@@ -994,15 +996,31 @@ public static class DashboardEndpoints
         var portfolioWrite = api.MapGroup("/portfolios").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
 
         portfolioRead.MapGet("", async (IPortfolioService portfolios, CancellationToken ct) =>
-            Results.Ok(new { items = await portfolios.GetPortfoliosAsync(portfolioOwnerKey, ct) }));
+        {
+            try
+            {
+                return Results.Ok(new { items = await portfolios.GetPortfoliosAsync(portfolioOwnerKey, ct) });
+            }
+            catch (Exception ex) when (ex is DbUpdateException || ex.GetType().Name.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem($"Portfolio storage is unavailable: {ex.Message}", statusCode: 503);
+            }
+        });
 
         portfolioRead.MapGet("/{portfolioId:guid}", async (
             Guid portfolioId,
             IPortfolioService portfolios,
             CancellationToken ct) =>
         {
-            var portfolio = await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct);
-            return portfolio is null ? Results.NotFound(new { error = "Portfolio not found.", portfolioId }) : Results.Ok(portfolio);
+            try
+            {
+                var portfolio = await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct);
+                return portfolio is null ? Results.NotFound(new { error = "Portfolio not found.", portfolioId }) : Results.Ok(portfolio);
+            }
+            catch (Exception ex) when (ex is DbUpdateException || ex.GetType().Name.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem($"Portfolio storage is unavailable: {ex.Message}", statusCode: 503);
+            }
         });
 
         portfolioRead.MapGet("/{portfolioId:guid}/summary", async (
@@ -1017,6 +1035,10 @@ public static class DashboardEndpoints
             catch (KeyNotFoundException ex)
             {
                 return Results.NotFound(new { error = ex.Message, portfolioId });
+            }
+            catch (Exception ex) when (ex is DbUpdateException || ex.GetType().Name.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem($"Portfolio storage is unavailable: {ex.Message}", statusCode: 503);
             }
         });
 
@@ -1034,6 +1056,10 @@ public static class DashboardEndpoints
             {
                 return Results.NotFound(new { error = ex.Message, portfolioId });
             }
+            catch (Exception ex) when (ex is DbUpdateException || ex.GetType().Name.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem($"Portfolio storage is unavailable: {ex.Message}", statusCode: 503);
+            }
         });
 
         portfolioRead.MapGet("/{portfolioId:guid}/positions", async (
@@ -1043,12 +1069,19 @@ public static class DashboardEndpoints
             IPositionRepository positions,
             CancellationToken ct) =>
         {
-            if (await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct) is null)
-                return Results.NotFound(new { error = "Portfolio not found.", portfolioId });
-            var items = (await positions.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 5000), ct))
-                .Where(x => x.PortfolioId == portfolioId)
-                .ToList();
-            return Results.Ok(new { items });
+            try
+            {
+                if (await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct) is null)
+                    return Results.NotFound(new { error = "Portfolio not found.", portfolioId });
+                var items = (await positions.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 5000), ct))
+                    .Where(x => x.PortfolioId == portfolioId)
+                    .ToList();
+                return Results.Ok(new { items });
+            }
+            catch (Exception ex) when (ex is DbUpdateException || ex.GetType().Name.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem($"Portfolio storage is unavailable: {ex.Message}", statusCode: 503);
+            }
         });
 
         portfolioRead.MapGet("/{portfolioId:guid}/orders", async (
@@ -1058,12 +1091,19 @@ public static class DashboardEndpoints
             IOrderAuditRepository orders,
             CancellationToken ct) =>
         {
-            if (await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct) is null)
-                return Results.NotFound(new { error = "Portfolio not found.", portfolioId });
-            var items = (await orders.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 5000), ct))
-                .Where(x => x.PortfolioId == portfolioId)
-                .ToList();
-            return Results.Ok(new { items });
+            try
+            {
+                if (await portfolios.GetByIdAsync(portfolioId, portfolioOwnerKey, ct) is null)
+                    return Results.NotFound(new { error = "Portfolio not found.", portfolioId });
+                var items = (await orders.GetRecentAsync(Math.Clamp(limit ?? 100, 1, 5000), ct))
+                    .Where(x => x.PortfolioId == portfolioId)
+                    .ToList();
+                return Results.Ok(new { items });
+            }
+            catch (Exception ex) when (ex is DbUpdateException || ex.GetType().Name.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem($"Portfolio storage is unavailable: {ex.Message}", statusCode: 503);
+            }
         });
 
         portfolioWrite.MapPost("", async (

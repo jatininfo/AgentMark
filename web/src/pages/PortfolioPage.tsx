@@ -14,7 +14,10 @@ interface Props {
   onRiskLimit: (amount: number) => void;
 }
 
-const enumText = (value: string | number) => typeof value === 'number' ? String(value) : value;
+const enumText = (value: string | number, map?: Record<number, string>) =>
+  typeof value === 'number' ? (map?.[value] ?? String(value)) : value;
+const TYPE_LABELS: Record<number, string> = { 0: 'Virtual', 1: 'Real' };
+const LEDGER_LABELS: Record<number, string> = { 0: 'Deposit', 1: 'Withdrawal', 2: 'RealizedPnl', 3: 'FeeAdjustment' };
 
 export const PortfolioPage: React.FC<Props> = ({
   portfolios, selectedId, summary, ledger, busyAction, onSelect, onCreate, onCashMovement, onRiskLimit,
@@ -40,7 +43,7 @@ export const PortfolioPage: React.FC<Props> = ({
         <div className="card-header"><div><h2 className="card-title">Portfolio Management</h2><div className="card-subtitle">Separate virtual and real trading capital with auditable cash movements.</div></div></div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end' }}>
           <label style={{ flex: '1 1 260px' }}>Active portfolio<select className="input" value={selectedId ?? ''} onChange={e => onSelect(e.target.value)} disabled={!portfolios.length || busyAction !== null}>
-            {portfolios.map(p => <option key={p.portfolioId} value={p.portfolioId}>{p.name} · {enumText(p.type)}</option>)}
+            {portfolios.map(p => <option key={p.portfolioId} value={p.portfolioId}>{p.name} · {enumText(p.type, TYPE_LABELS)}</option>)}
           </select></label>
           <form onSubmit={submitCreate} style={{ display: 'flex', gap: 8, flex: '2 1 420px', flexWrap: 'wrap' }}>
             <input className="input" placeholder="New portfolio name" value={newName} onChange={e => setNewName(e.target.value)} />
@@ -58,7 +61,7 @@ export const PortfolioPage: React.FC<Props> = ({
           ].map(([label, value]) => <div className="card" key={String(label)}><div className="card-subtitle">{label}</div><div className={`mono ${(Number(value) >= 0 || label === 'Risk Cap') ? 'pos' : 'neg'}`} style={{ fontSize: 19, fontWeight: 700 }}>{formatInr(Number(value), label === 'Total P&L')}</div></div>)}
         </div>
         <div className="card">
-          <div className="card-header"><div><h2 className="card-title">{summary.name}</h2><div className="card-subtitle"><span className="badge blue">{enumText(summary.type)}</span> Realized {formatInr(summary.realizedPnlInr, true)} · Unrealized {formatInr(summary.unrealizedPnlInr, true)}</div></div></div>
+          <div className="card-header"><div><h2 className="card-title">{summary.name}</h2><div className="card-subtitle"><span className="badge blue">{enumText(summary.type, TYPE_LABELS)}</span> Realized {formatInr(summary.realizedPnlInr, true)} · Unrealized {formatInr(summary.unrealizedPnlInr, true)}</div></div></div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'end' }}>
             <input className="input" type="number" min="0.01" step="0.01" placeholder="Amount INR" value={amount} onChange={e => setAmount(e.target.value)} />
             <input className="input" placeholder="Notes (optional)" value={notes} onChange={e => setNotes(e.target.value)} />
@@ -69,7 +72,7 @@ export const PortfolioPage: React.FC<Props> = ({
           </div>
         </div>
         <div className="card"><div className="card-header"><h2 className="card-title">Funding Ledger</h2></div>
-          {ledger.length === 0 ? <div className="empty-state">No ledger entries yet.</div> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Time</th><th>Type</th><th>Amount</th><th>Balance</th><th>Reference</th><th>Notes</th></tr></thead><tbody>{ledger.map(entry => <tr key={entry.entryId}><td>{formatIstDateTime(entry.createdAtUtc)}</td><td><span className="badge">{enumText(entry.entryType)}</span></td><td className={`mono ${entry.amountInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(entry.amountInr, true)}</td><td className="mono">{formatInr(entry.balanceAfterInr)}</td><td>{entry.reference}</td><td>{entry.notes ?? '—'}</td></tr>)}</tbody></table></div>}
+          {ledger.length === 0 ? <div className="empty-state">No ledger entries yet.</div> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Time</th><th>Type</th><th>Amount</th><th>Balance</th><th>Reference</th><th>Notes</th></tr></thead><tbody>{ledger.map(entry => <tr key={entry.entryId}><td>{formatIstDateTime(entry.createdAtUtc)}</td><td><span className="badge">{enumText(entry.entryType, LEDGER_LABELS)}</span></td><td className={`mono ${entry.amountInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(entry.amountInr, true)}</td><td className="mono">{formatInr(entry.balanceAfterInr)}</td><td>{entry.reference}</td><td>{entry.notes ?? '—'}</td></tr>)}</tbody></table></div>}
         </div>
       </> : <div className="card empty-state">Select or create a portfolio to view its capital, risk, and ledger.</div>}
     </div>

@@ -1,5 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using System.Collections.Concurrent;
+using System.Data;
+using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
@@ -14,18 +17,22 @@ public sealed class PortfolioService : IPortfolioService
     private readonly IPositionRepository _positions;
     private readonly IRedisStateService _redis;
     private readonly IClock _clock;
+    private readonly RiskOptions? _riskOptions;
     private readonly ConcurrentDictionary<string, Guid> _selected = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _cashLocks = new();
 
     public PortfolioService(
         IDbContextFactory<TradingDbContext> factory,
         IPositionRepository positions,
         IRedisStateService redis,
-        IClock clock)
+        IClock clock,
+        IOptions<RiskOptions>? riskOptions = null)
     {
         _factory = factory;
         _positions = positions;
         _redis = redis;
         _clock = clock;
+        _riskOptions = riskOptions?.Value;
     }
 
     public async Task<IReadOnlyList<Portfolio>> GetPortfoliosAsync(string ownerKey, CancellationToken ct = default)
@@ -87,11 +94,22 @@ public sealed class PortfolioService : IPortfolioService
 
     public async Task<Portfolio> SelectAsync(Guid portfolioId, string ownerKey, CancellationToken ct = default)
     {
-        var portfolio = await GetByIdAsync(portfolioId, ownerKey, ct)
+        var normalizedOwner = PortfolioValidation.NormalizeOwnerKey(ownerKey);
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var target = await db.Portfolios.FirstOrDefaultAsync(
+            x => x.PortfolioId == portfolioId && x.OwnerKey == normalizedOwner, ct)
             ?? throw new KeyNotFoundException("Portfolio was not found.");
-        if (portfolio.Status != PortfolioStatus.Active) throw new InvalidOperationException("Archived portfolios cannot be selected.");
-        _selected[SelectionKey(ownerKey, portfolio.Type)] = portfolio.PortfolioId;
-        return portfolio;
+        if (target.Status != PortfolioStatus.Active) throw new InvalidOperationException("Archived portfolios cannot be selected.");
+
+        var peers = await db.Portfolios
+            .Where(x => x.OwnerKey == normalizedOwner && x.Type == target.Type && x.IsSelected)
+            .ToListAsync(ct);
+        foreach (var peer in peers) peer.IsSelected = false;
+        target.IsSelected = true;
+        await db.SaveChangesAsync(ct);
+
+        _selected[SelectionKey(ownerKey, target.Type)] = target.PortfolioId;
+        return ToDomain(target);
     }
 
     public async Task<Portfolio> GetExecutionPortfolioAsync(string ownerKey, ExecutionMode executionMode, CancellationToken ct = default)
@@ -105,17 +123,48 @@ public sealed class PortfolioService : IPortfolioService
             _selected.TryRemove(key, out _);
         }
 
+        var normalizedOwner = PortfolioValidation.NormalizeOwnerKey(ownerKey);
+        await using (var db = await _factory.CreateDbContextAsync(ct))
+        {
+            var persistedSelected = await db.Portfolios.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.OwnerKey == normalizedOwner && x.Type == type && x.Status == PortfolioStatus.Active && x.IsSelected, ct);
+            if (persistedSelected is not null)
+            {
+                _selected[key] = persistedSelected.PortfolioId;
+                return ToDomain(persistedSelected);
+            }
+        }
+
         var existing = (await GetPortfoliosAsync(ownerKey, ct))
             .FirstOrDefault(x => x.Type == type && x.Status == PortfolioStatus.Active);
         if (existing is not null)
         {
+            await EnsureDefaultSeedIfEmptyAsync(existing, ownerKey, ct);
             _selected[key] = existing.PortfolioId;
             return existing;
         }
 
         var created = await CreateAsync(ownerKey, new CreatePortfolioRequest(type == PortfolioType.Real ? "Real" : "Virtual", type), ct);
+        await EnsureDefaultSeedIfEmptyAsync(created, ownerKey, ct);
         _selected[key] = created.PortfolioId;
         return created;
+    }
+
+    private async Task EnsureDefaultSeedIfEmptyAsync(Portfolio portfolio, string ownerKey, CancellationToken ct)
+    {
+        var seedCapital = _riskOptions?.CapitalInr ?? 200_000m;
+        if (seedCapital <= 0m) return;
+
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var hasLedger = await db.PortfolioLedgerEntries.AsNoTracking()
+            .AnyAsync(x => x.PortfolioId == portfolio.PortfolioId, ct);
+        if (hasLedger) return;
+
+        await DepositAsync(
+            portfolio.PortfolioId,
+            ownerKey,
+            new PortfolioCashMovementRequest(decimal.Round(seedCapital, 2), $"Initial {portfolio.Type} capital"),
+            ct);
     }
 
     public Task<PortfolioLedgerEntry> DepositAsync(
@@ -157,7 +206,8 @@ public sealed class PortfolioService : IPortfolioService
             var ltp = await _redis.GetLtpAsync(position.OptionSecurityId, ct);
             if (ltp.HasValue)
             {
-                unrealized += (ltp.Value - position.EntryPrice) * position.RemainingQuantity;
+                var isShortSpot = position.Target1Price > 0m && position.HardSlPrice > 0m && position.Target1Price < position.HardSlPrice;
+                unrealized += (isShortSpot ? position.EntryPrice - ltp.Value : ltp.Value - position.EntryPrice) * position.RemainingQuantity;
             }
         }
 
@@ -235,40 +285,52 @@ public sealed class PortfolioService : IPortfolioService
         var amountError = PortfolioValidation.ValidateFundingAmount(request.AmountInr);
         if (amountError.Length > 0) throw new ArgumentException(amountError, nameof(request));
 
-        await using var db = await _factory.CreateDbContextAsync(ct);
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var portfolio = await db.Portfolios.FirstOrDefaultAsync(
-            x => x.PortfolioId == portfolioId && x.OwnerKey == PortfolioValidation.NormalizeOwnerKey(ownerKey), ct);
-        if (portfolio is null) throw new KeyNotFoundException("Portfolio was not found.");
-        if (portfolio.Status != PortfolioStatus.Active) throw new InvalidOperationException("Archived portfolios cannot receive cash movements.");
-
-        var currentBalance = await db.PortfolioLedgerEntries
-            .Where(x => x.PortfolioId == portfolioId)
-            .SumAsync(x => (decimal?)x.AmountInr, ct) ?? 0m;
-        var signedAmount = entryType == PortfolioLedgerEntryType.Withdrawal ? -request.AmountInr : request.AmountInr;
-        var newBalance = currentBalance + signedAmount;
-        if (entryType == PortfolioLedgerEntryType.Withdrawal && newBalance < 0m)
+        var gate = _cashLocks.GetOrAdd(portfolioId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            throw new InvalidOperationException("Withdrawal exceeds the portfolio cash balance.");
+            await using var db = await _factory.CreateDbContextAsync(ct);
+            await using var transaction = db.Database.IsRelational()
+                ? await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)
+                : await db.Database.BeginTransactionAsync(ct);
+
+            var portfolio = await db.Portfolios.FirstOrDefaultAsync(
+                x => x.PortfolioId == portfolioId && x.OwnerKey == PortfolioValidation.NormalizeOwnerKey(ownerKey), ct);
+            if (portfolio is null) throw new KeyNotFoundException("Portfolio was not found.");
+            if (portfolio.Status != PortfolioStatus.Active) throw new InvalidOperationException("Archived portfolios cannot receive cash movements.");
+
+            var currentBalance = await db.PortfolioLedgerEntries
+                .Where(x => x.PortfolioId == portfolioId)
+                .SumAsync(x => (decimal?)x.AmountInr, ct) ?? 0m;
+            var signedAmount = entryType == PortfolioLedgerEntryType.Withdrawal ? -request.AmountInr : request.AmountInr;
+            var newBalance = currentBalance + signedAmount;
+            if (entryType == PortfolioLedgerEntryType.Withdrawal && newBalance < 0m)
+            {
+                throw new InvalidOperationException("Withdrawal exceeds the portfolio cash balance.");
+            }
+
+            var entry = new PortfolioLedgerEntryEntity
+            {
+                EntryId = Guid.NewGuid(),
+                PortfolioId = portfolioId,
+                EntryType = entryType,
+                AmountInr = signedAmount,
+                BalanceAfterInr = newBalance,
+                Reference = $"{entryType}:{Guid.NewGuid():N}",
+                Notes = request.Notes?.Trim(),
+                CreatedAtUtc = _clock.UtcNow,
+                CreatedBy = PortfolioValidation.NormalizeOwnerKey(ownerKey)
+            };
+            db.PortfolioLedgerEntries.Add(entry);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+
+            return ToDomain(entry);
         }
-
-        var entry = new PortfolioLedgerEntryEntity
+        finally
         {
-            EntryId = Guid.NewGuid(),
-            PortfolioId = portfolioId,
-            EntryType = entryType,
-            AmountInr = signedAmount,
-            BalanceAfterInr = newBalance,
-            Reference = $"{entryType}:{Guid.NewGuid():N}",
-            Notes = request.Notes?.Trim(),
-            CreatedAtUtc = _clock.UtcNow,
-            CreatedBy = PortfolioValidation.NormalizeOwnerKey(ownerKey)
-        };
-        db.PortfolioLedgerEntries.Add(entry);
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
-
-        return ToDomain(entry);
+            gate.Release();
+        }
     }
 
     private async Task<PortfolioEntity?> GetOwnedEntityAsync(Guid portfolioId, string ownerKey, CancellationToken ct)

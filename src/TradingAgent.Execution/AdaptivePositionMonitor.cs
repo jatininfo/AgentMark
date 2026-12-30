@@ -164,7 +164,8 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
                 // Track intra-trade MFE (best unrealized %) and MAE (worst unrealized %).
                 if (current.EntryPrice > 0m)
                 {
-                    var excursionPct = Math.Round((tick.Ltp - current.EntryPrice) / current.EntryPrice * 100m, 2);
+                    var signedDelta = IsShortSpot(current) ? current.EntryPrice - tick.Ltp : tick.Ltp - current.EntryPrice;
+                    var excursionPct = Math.Round(signedDelta / current.EntryPrice * 100m, 2);
                     var newMfe = Math.Max(current.MaxFavorableExcursionPct, excursionPct);
                     var newMae = Math.Min(current.MaxAdverseExcursionPct, excursionPct);
                     if (newMfe != current.MaxFavorableExcursionPct || newMae != current.MaxAdverseExcursionPct)
@@ -191,7 +192,8 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
                 }
 
                 // 1. Check Hard Premium SL (backup for broker-resident SL and primary trigger in Paper mode).
-                if (tick.Ltp <= current.HardSlPrice)
+                var hardSlHit = IsShortSpot(current) ? tick.Ltp >= current.HardSlPrice : tick.Ltp <= current.HardSlPrice;
+                if (hardSlHit)
                 {
                     var reason = current.IsBreakevenMoved ? ExitReason.BreakevenStop : ExitReason.HardPremiumStopLoss;
                     await CloseRemainingAsync(current, tick.Ltp, reason, ct);
@@ -199,7 +201,8 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
                 }
 
                 // 2. Check Target 1 (50% partial exit + move SL to breakeven).
-                if (!current.IsTarget1Hit && tick.Ltp >= current.Target1Price)
+                var target1Hit = IsShortSpot(current) ? tick.Ltp <= current.Target1Price : tick.Ltp >= current.Target1Price;
+                if (!current.IsTarget1Hit && target1Hit)
                 {
                     await ExecuteTargetOneScalingAsync(current, tick.Ltp, ct);
                     continue;
@@ -211,7 +214,8 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
                     var elapsed = _clock.UtcNow - current.OpenedAtUtc;
                     if (elapsed >= TimeSpan.FromMinutes(current.TimeStopMinutes))
                     {
-                        var returnPct = current.EntryPrice > 0m ? (tick.Ltp - current.EntryPrice) / current.EntryPrice : 0m;
+                        var signedDelta = IsShortSpot(current) ? current.EntryPrice - tick.Ltp : tick.Ltp - current.EntryPrice;
+                        var returnPct = current.EntryPrice > 0m ? signedDelta / current.EntryPrice : 0m;
                         if (returnPct < current.TimeStopTargetPct)
                         {
                             _logger.LogInformation("Adaptive Time Stop triggered for {Symbol} after {Mins:0.0}m (return {Ret:+0.00;-0.00}% < {Req:+0.00}%)",
@@ -299,7 +303,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
                 var fillPrice = orderUpdate.AverageTradedPrice > 0m
                     ? orderUpdate.AverageTradedPrice
                     : current.EntryPrice;
-                var pnl = (fillPrice - current.EntryPrice) * fillQuantity;
+                var pnl = ComputeLegPnl(current, fillPrice, fillQuantity);
                 var remaining = current.RemainingQuantity - fillQuantity;
                 var reason = current.IsBreakevenMoved ? ExitReason.BreakevenStop : ExitReason.HardPremiumStopLoss;
                 var updated = current with
@@ -384,7 +388,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         }
 
         var fillPrice = t1Result.AverageFillPrice ?? marketLtp;
-        var partialPnl = (fillPrice - current.EntryPrice) * exitQty;
+        var partialPnl = ComputeLegPnl(current, fillPrice, exitQty);
 
         // Modify remaining broker-side SL order to Breakeven (FillPrice).
         if (!string.IsNullOrWhiteSpace(current.BrokerHardSlOrderId))
@@ -446,7 +450,7 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             await _executionAdapter.CancelOrderAsync(current.BrokerHardSlOrderId, ct);
         }
 
-        var legPnl = (exitPrice - current.EntryPrice) * current.RemainingQuantity;
+        var legPnl = ComputeLegPnl(current, exitPrice, current.RemainingQuantity);
         var totalPnl = current.RealizedPnlInr + legPnl;
         var nowUtc = _clock.UtcNow;
         var todayIst = IstTime.TodayIst(nowUtc);
@@ -551,4 +555,10 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
             result.ErrorMessage,
             _clock.UtcNow,
             portfolioId), ct);
+
+    private static bool IsShortSpot(PositionState p) =>
+        p.Target1Price > 0m && p.HardSlPrice > 0m && p.Target1Price < p.HardSlPrice;
+
+    private static decimal ComputeLegPnl(PositionState p, decimal exitPrice, int qty) =>
+        (IsShortSpot(p) ? p.EntryPrice - exitPrice : exitPrice - p.EntryPrice) * qty;
 }

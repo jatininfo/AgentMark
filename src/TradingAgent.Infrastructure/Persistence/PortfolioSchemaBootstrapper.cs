@@ -25,7 +25,8 @@ public static class PortfolioSchemaBootstrapper
                 "Status" varchar(16) NOT NULL,
                 "CreatedAtUtc" timestamp with time zone NOT NULL,
                 "ArchivedAtUtc" timestamp with time zone NULL,
-                "MaxRiskInr" numeric(18,2) NOT NULL DEFAULT 0
+                "MaxRiskInr" numeric(18,2) NOT NULL DEFAULT 0,
+                "IsSelected" boolean NOT NULL DEFAULT false
             );
 
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "PortfolioId" uuid NULL;
@@ -36,6 +37,7 @@ public static class PortfolioSchemaBootstrapper
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "CreatedAtUtc" timestamp with time zone NOT NULL DEFAULT now();
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "ArchivedAtUtc" timestamp with time zone NULL;
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "MaxRiskInr" numeric(18,2) NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "IsSelected" boolean NOT NULL DEFAULT false;
 
             CREATE TABLE IF NOT EXISTS portfolio_ledger_entries (
                 "EntryId" uuid NOT NULL PRIMARY KEY,
