@@ -254,3 +254,28 @@ Read the printed go-live benchmarks (all deduct at least `₹100` per lot round-
 
 - **What happens when NIFTY expiry is less than 2 trading days away?**  
   The Regime Matrix Priority 1 rule automatically switches selection to the **Next Weekly** expiry to avoid 0-DTE/1-DTE theta cliff and gamma whipsaws.
+
+---
+
+## 11. Universal Market Engine: Market Map, Basket Management, SMC Chart & Scanner Approvals
+
+### Market Map & Basket Management
+- Open the **Market Map** tab in the Dashboard to view a responsive card grid for any basket (`repeat(auto-fill)` based on screen size) with a **Full Screen** toggle.
+- Each card displays live **LTP**, **`₹` and `%` change** (red/green coded), a **mini price line chart**, a **Day Range bar** (`Low → High` with live LTP marker), Open, Prev Close, and provider source.
+- **Real-time updates:** `/api/v1/market/map` fetches live batch quotes via DhanHQ REST (`POST /marketfeed/quote`), auto-subscribes equity instruments to DhanHQ WebSocket (`QuoteUpdated` SignalR push), and falls back to NSE MCP quotes when offline.
+- **Manage Baskets:** Click **Manage Baskets** to:
+  - Switch between predefined baskets (**NIFTY 50**, **BANK NIFTY**, **NIFTY IT**, **Configured Stock Basket**) or click **Customize** to clone a predefined basket into an editable user basket.
+  - Create, rename, or delete user-defined baskets (`ume_baskets`).
+  - **Add/Remove stocks with autosuggestion:** Type any stock name/symbol into the search box to get instant resolved instrument matches from Scrip Master (`/api/v1/market/symbols/search`) and add them with one click, or remove individual stocks via the `×` button on basket chips or stock cards.
+
+### Smart Money Concepts (SMC) Chart View
+- Under **Market Hub & SMC**, the **Smart Money Concepts (Model Outputs)** card supports a **Chart | Table** toggle and **Full Screen** mode, plotting intraday candle closes alongside shaded SMC zones (Order Blocks, FVGs, Sweeps, BOS/CHOCH, EQH/EQL) and dashed invalidation levels.
+
+### Scanner Signals, Take Call & Portfolio Risk Alerts
+- Scheduled market-hours scans run `LIVE_INTRADAY`, `NIFTY_OPTIONS`, `BREAKOUT_MOMENTUM`, `VWAP_PROFILE`, and `SMC_SCANNER`, logging deduplicated signals to the Signals pipeline (`strategy_signal_logs`).
+- Actionable `CONFIRMED_TRADE_CANDIDATE` and top `WATCH` candidates (with valid Entry, SL, and Target1) automatically route through `ScannerSignalExecutor`:
+  - Auto-executes when `AutoExecuteScannerSignals` and the active mode's auto-execute flag (`AutoExecuteInPaperMode` / `AutoExecuteInLiveMode`) are enabled.
+  - Otherwise queues a **HITL trade approval** in both **Telegram** and the Dashboard **Proposals (HITL)** tab.
+- From the **Scanners (12)** page, you can also click **Take Call** on any candidate row (or **Take Call (Per Setting)** / **Ask Approval (Telegram + UI)** inside the Inspect modal).
+- If a trade is blocked by **Portfolio buying power**, **Risk Cap**, or **`MaxOpenPositions`**, the system surfaces an explicit alert in Telegram and records the `AbortedByRiskGate` reason in the Dashboard UI (never silently dropped).
+
