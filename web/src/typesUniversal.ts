@@ -42,6 +42,8 @@ export interface UnderlyingScoreBreakdown {
   technicalSummary: string;
   sentimentalSummary: string;
   computedAtUtc: string;
+  assetClass?: string;
+  weights?: string;
 }
 
 export interface NewsSentiment {

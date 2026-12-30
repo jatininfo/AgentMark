@@ -25,7 +25,7 @@ export const UnderlyingScoreBars: React.FC<Props> = ({ score, compact = false })
   ];
 
   const tooltip = [
-    `${score.symbol} (Composite ${score.compositeScore.toFixed(0)}/100)`,
+    `${score.symbol} · ${score.assetClass ?? 'Equity'} (${score.weights ?? 'T:35% / F:45% / S:20%'}) — Composite ${score.compositeScore.toFixed(0)}/100`,
     ...pillars.map((p) => `${p.label}: ${p.hasData ? `${p.val.toFixed(0)}/100` : 'N/A'} — ${p.summary}`),
   ].join('\n');
 
@@ -73,9 +73,13 @@ export const UnderlyingScoreBars: React.FC<Props> = ({ score, compact = false })
         borderRadius: 7,
         background: 'rgba(15, 23, 42, 0.45)',
         border: '1px solid var(--border-subtle)',
-        minWidth: 165,
+        minWidth: 185,
       }}
     >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 1 }}>
+        <span>{score.assetClass ?? 'SwingStock'}</span>
+        <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 700 }}>Score {Math.round(score.compositeScore)}/100</span>
+      </div>
       {pillars.map((p) => {
         const pct = Math.max(0, Math.min(100, p.val));
         const color = barColor(p.val, p.hasData);

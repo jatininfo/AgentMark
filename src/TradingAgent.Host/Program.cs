@@ -327,7 +327,19 @@ builder.Services.AddSingleton<IMacroDataProvider>(sp => new AutomatedMacroProvid
     sp.GetRequiredService<IOptions<UniversalEngineOptions>>(),
     sp.GetRequiredService<IClock>(),
     sp.GetRequiredService<ILogger<AutomatedMacroProvider>>()));
-builder.Services.AddSingleton<IFundamentalsProvider, UnconfiguredFundamentalsProvider>();
+builder.Services.AddSingleton<PublicYahooFinanceClient>(sp => new PublicYahooFinanceClient(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("UmeMacroClient"),
+    sp.GetRequiredService<IClock>(),
+    sp.GetRequiredService<ILogger<PublicYahooFinanceClient>>()));
+builder.Services.AddSingleton<PublicSentimentClient>(sp => new PublicSentimentClient(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("UmeRssClient"),
+    sp.GetRequiredService<IClock>(),
+    sp.GetRequiredService<ILogger<PublicSentimentClient>>()));
+builder.Services.AddSingleton<IFundamentalsProvider>(sp => new PublicFundamentalsProvider(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("UmeMacroClient"),
+    sp.GetRequiredService<PublicYahooFinanceClient>(),
+    sp.GetRequiredService<IClock>(),
+    sp.GetRequiredService<ILogger<PublicFundamentalsProvider>>()));
 builder.Services.AddSingleton<IFiiDiiProvider, UnconfiguredFiiDiiProvider>();
 
 builder.Services.AddSingleton<ProviderRegistry>(sp =>
@@ -353,15 +365,23 @@ builder.Services.AddSingleton<ProviderRegistry>(sp =>
         2, "public:mcp.nseindia.in/cmmkt/mcp",
         nseOpt.Enabled,
         async ct => { var r = await nseMcp.CheckHealthAsync(ct); return (r.MarketLive.Healthy, r.MarketLive.Healthy ? $"{r.MarketLive.ToolCount} tools ready" : (r.MarketLive.Error ?? "Unavailable")); });
+    reg.Register("PUBLIC_YAHOO_FINANCE", "Yahoo Finance Public Chart & 52W", "MarketData", 4, false,
+        ["DailyCandles", "Commodities", "Indices", "52WeekHighLow"],
+        2, "public:query1.finance.yahoo.com", true);
+    reg.Register("PUBLIC_SCREENER_IN", "Screener.in Public Fundamentals", "Fundamentals", 1, true,
+        ["PeRatio", "PbRatio", "Roe", "Roce", "MarketCap", "52WeekHighLow"],
+        1, "public:screener.in", true);
     reg.Register("OFFICIAL_RSS", "Official Public RSS (RBI / SEBI)", "News", 1, true,
         ["NewsHeadlines", "RegulatoryReleases", "MacroEvents"], 1, "public:rss-feeds", ume.RssFeeds.Length > 0);
-    reg.Register("NEWS_API", "Licensed News API", "News", 2, false,
+    reg.Register("PUBLIC_GOOGLE_NEWS_RSS", "Google News RSS (Per-Symbol)", "News", 2, false,
+        ["SymbolNews", "SentimentScoring"], 1, "public:news.google.com/rss", true);
+    reg.Register("PUBLIC_GDELT", "GDELT Project Global Tone", "News", 3, false,
+        ["NewsToneChart"], 1, "public:api.gdeltproject.org", true);
+    reg.Register("NEWS_API", "Licensed News API", "News", 4, false,
         ["GlobalNews", "GeopoliticalEvents"], 1, "env:NEWS_API_KEY", !string.IsNullOrWhiteSpace(ume.NewsApiKey));
     reg.Register("AUTO_MACRO", "ECB Official FX + FRED Macro", "Macro", 1, true,
         ["UsdInr", "BrentCrude", "WtiCrude", "Us10YearYield"], 1, "public:ecb + env:FRED_API_KEY",
         ume.EnableEcbFxFeed || !string.IsNullOrWhiteSpace(ume.FredApiKey));
-    reg.Register("FUNDAMENTALS_API", "Corporate Fundamentals Vendor", "Fundamentals", 1, true,
-        ["DebtEquity", "RoceRoe", "CashFlows", "Valuation"], 1, "env:FUNDAMENTALS_API_KEY", false);
     reg.Register("FII_DII_API", "FII / DII Flows Provider", "Flows", 1, true,
         ["FiiNetFlows", "DiiNetFlows"], 1, "env:FII_DII_API_KEY", false);
     return reg;
