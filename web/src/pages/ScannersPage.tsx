@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, Play, Plus, Radar, ShieldCheck, X } from 'lucide-react';
+import { Eye, Play, Plus, Radar, ShieldCheck, X, Zap } from 'lucide-react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   QUALITY_NAMES,
@@ -21,10 +21,12 @@ interface Props {
   lastRun?: ScannerRunRecord | null;
   nowMs: number;
   runningScannerId: string | null;
+  takingCandidateId?: string | null;
   onRunScanner: (scannerId: string) => void;
   onToggleScanner: (scannerId: string, enabled: boolean) => void;
   onInspectRun: (runId: string) => void;
   onAddToWatchlist: (watchlistId: string, candidate: ScannerCandidateResult, scannerId: string) => void;
+  onTakeCall?: (candidate: ScannerCandidateResult, scannerId: string, forceApproval?: boolean) => void;
   generatedAtUtc?: string;
 }
 
@@ -37,10 +39,12 @@ export const ScannersPage: React.FC<Props> = ({
   lastRun,
   nowMs,
   runningScannerId,
+  takingCandidateId,
   onRunScanner,
   onToggleScanner,
   onInspectRun,
   onAddToWatchlist,
+  onTakeCall,
   generatedAtUtc,
 }) => {
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -186,7 +190,17 @@ export const ScannersPage: React.FC<Props> = ({
                           <td><span className="badge">{enumLabel(c.stage, STAGE_NAMES)}</span></td>
                           <td><span className={`badge ${enumLabel(c.quality, QUALITY_NAMES) === 'Valid' ? 'green' : 'amber'}`}>{enumLabel(c.quality, QUALITY_NAMES)}</span></td>
                           <td className="mono" style={{ fontSize: 11 }}>{formatIstDateTime(c.dataTimestampUtc)}</td>
-                          <td className="center">
+                          <td className="center" style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
+                            {onTakeCall && c.referencePrice !== null && c.stopLoss !== null && c.target1 !== null && (
+                              <button
+                                className="btn btn-sm btn-primary"
+                                disabled={takingCandidateId === c.candidateId}
+                                onClick={() => onTakeCall(c, lastRun?.scannerId ?? 'SCANNER', false)}
+                                title="Take call (auto-executes if Auto-Execute is ON, otherwise queues for Telegram & Dashboard approval)"
+                              >
+                                <Zap size={12} /> {takingCandidateId === c.candidateId ? 'Working…' : 'Take Call'}
+                              </button>
+                            )}
                             <button className="btn btn-sm" onClick={() => setSelectedCandidate(c)}>Inspect</button>
                           </td>
                         </tr>
@@ -271,6 +285,31 @@ export const ScannersPage: React.FC<Props> = ({
                 </ul>
               </div>
             </div>
+
+            {onTakeCall && selectedCandidate.referencePrice !== null && selectedCandidate.stopLoss !== null && selectedCandidate.target1 !== null && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={takingCandidateId === selectedCandidate.candidateId}
+                  onClick={() => {
+                    onTakeCall(selectedCandidate, lastRun?.scannerId ?? 'SCANNER', false);
+                    setSelectedCandidate(null);
+                  }}
+                >
+                  <Zap size={13} /> Take Call (Per Setting)
+                </button>
+                <button
+                  className="btn"
+                  disabled={takingCandidateId === selectedCandidate.candidateId}
+                  onClick={() => {
+                    onTakeCall(selectedCandidate, lastRun?.scannerId ?? 'SCANNER', true);
+                    setSelectedCandidate(null);
+                  }}
+                >
+                  <ShieldCheck size={13} /> Ask Approval (Telegram + UI)
+                </button>
+              </div>
+            )}
 
             {watchlists.length > 0 && selectedCandidate.referencePrice !== null && (
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>

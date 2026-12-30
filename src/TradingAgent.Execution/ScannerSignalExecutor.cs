@@ -138,149 +138,11 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
 
                 try
                 {
-                    var entry = c.ReferencePrice!.Value;
-                    var sl = c.StopLoss!.Value;
-                    var t1 = c.Target1!.Value;
-                    var isShort = c.Direction.Contains("SHORT", StringComparison.OrdinalIgnoreCase)
-                                  || c.Direction.Contains("BEAR", StringComparison.OrdinalIgnoreCase)
-                                  || c.Direction.Contains("PE", StringComparison.OrdinalIgnoreCase);
-                    var direction = isShort ? TradeDirection.ShortPE : TradeDirection.LongCE;
-                    var riskPerUnit = Math.Abs(entry - sl);
-                    if (riskPerUnit <= 0m) continue;
-
-                    var scrip = _scripMaster.AllInstruments.FirstOrDefault(i =>
-                        i.SymbolName.Equals(c.Symbol, StringComparison.OrdinalIgnoreCase)
-                        || i.TradingSymbol.Equals(c.Symbol, StringComparison.OrdinalIgnoreCase));
-
-                    // In LIVE mode, never guess securityId — require verified Scrip Master entry.
-                    if (cfg.ExecutionMode == ExecutionMode.Live && scrip is null)
+                    var res = await ProcessCandidateAsync(run.ScannerId, c, cfg, portfolioId, shouldAutoExecute, activePendingSymbols, nowUtc, todayIst, ct);
+                    if (res.Succeeded)
                     {
-                        _logger.LogWarning("[LIVE] Skipping scanner candidate {Symbol}: not found in DhanHQ Scrip Master", c.Symbol);
-                        continue;
-                    }
-
-                    var securityId = scrip?.SecurityId ?? c.InstrumentId;
-                    var seg = scrip?.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) == true
-                        ? DhanExchangeSegment.NseEq
-                        : DhanExchangeSegment.NseFno;
-                    var lotSize = scrip?.LotSize > 0 ? scrip.LotSize : 1;
-                    var riskBudget = _riskOptions.EffectiveMaxLossPerTradeInr;
-                    var lotsByRisk = (int)Math.Floor(riskBudget / (riskPerUnit * lotSize));
-                    var perSlotCapital = _riskOptions.CapitalInr / maxOpen;
-                    var lotsByCapital = entry * lotSize > 0m ? (int)Math.Floor(perSlotCapital / (entry * lotSize)) : lotsByRisk;
-                    var rawLots = Math.Max(1, lotsByCapital > 0 ? Math.Min(lotsByRisk, lotsByCapital) : lotsByRisk);
-                    var qty = rawLots * lotSize;
-                    var hardSlPct = Math.Clamp(riskPerUnit / entry, 0.01m, 0.90m);
-                    var rr = Math.Round(Math.Abs(t1 - entry) / riskPerUnit, 2);
-                    var maxRisk = Math.Round(riskPerUnit * qty, 2);
-                    var projectedProfit = Math.Round(Math.Abs(t1 - entry) * qty, 2);
-
-                    var contract = new SelectedContract(
-                        securityId, c.Symbol, c.Symbol, todayIst, 1, entry, direction, false,
-                        StrikeRegime.StandardBreakout, entry, 1m, 0m, 0m, 0m, 0m, 0, 0m, lotSize,
-                        1m, rawLots, 60, 0.02m, hardSlPct, rr, $"Scanner {run.ScannerId}");
-
-                    // Approval-required path (LIVE safe default, or PAPER with auto-paper off):
-                    // Create HITL proposal (Status = Notified) and ask user in Telegram + Dashboard UI.
-                    if (!shouldAutoExecute)
-                    {
-                        var ttlMinutes = cfg.ExecutionMode == ExecutionMode.Live ? 5 : 15;
-                        var hitlProposal = new TradeProposal(
-                            Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
-                            entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
-                            [$"Scanner: {run.ScannerId}", c.Explanation],
-                             ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes),
-                             PortfolioId: portfolioId);
-
-                        await _proposalRepo.CreateAsync(hitlProposal, ct);
-                        await _redis.SetLtpAsync(securityId, entry, ct);
-                        var dailyPnl = await _redis.GetDailyPnlAsync(todayIst, ct);
-                        var msgId = await _telegram.SendTradeProposalAsync(hitlProposal, 0m, dailyPnl, ct);
-                        await _proposalRepo.UpdateStatusAsync(hitlProposal.ProposalId, ProposalStatus.Notified,
-                            $"Awaiting approval [{modeLabel}] — Scanner {run.ScannerId}", telegramMessageId: msgId, ct: ct);
-                        if (_realtime is not null)
-                        {
-                            try { await _realtime.PublishAsync("Proposals", "ProposalChanged", new { hitlProposal.ProposalId, status = "Notified" }, ct); } catch { }
-                        }
-
-                        activePendingSymbols.Add(c.Symbol);
                         processed++;
-                        _logger.LogInformation("[{Mode} HITL] Queued scanner proposal {ProposalId} for {Scanner}/{Symbol} awaiting Telegram/UI approval",
-                            modeLabel, hitlProposal.ProposalId, run.ScannerId, c.Symbol);
-                        continue;
                     }
-
-                    // Auto-execution path (must transition to Notified BEFORE PreTradeRiskGate check).
-                    var proposal = new TradeProposal(
-                        Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
-                        entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
-                        [$"Scanner: {run.ScannerId}", c.Explanation],
-                         ProposalStatus.Notified, nowUtc, nowUtc.AddMinutes(5),
-                         PortfolioId: portfolioId);
-
-                    await _proposalRepo.CreateAsync(proposal, ct);
-                    await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Notified, "Auto-evaluating scanner setup", ct: ct);
-
-                    var riskResult = await _riskGate.ValidateAsync(proposal, rawLots, ct);
-                    if (!riskResult.Allowed)
-                    {
-                        await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.AbortedByRiskGate, riskResult.Reason, nowUtc, ct: ct);
-                        continue;
-                    }
-
-                    var corrId = $"SC-{proposal.ProposalId:N}"[..24];
-                    var orderReq = new OrderRequest(corrId, securityId, c.Symbol, seg, OrderSide.Buy, OrderType.Market, qty, entry);
-
-                    // DynamicExecutionAdapter strictly routes PAPER -> PaperExecutionAdapter (zero broker calls).
-                    var orderRes = await _executionAdapter.PlaceOrderAsync(orderReq, ct);
-                    await _auditRepo.AddAsync(new OrderAuditRecord(
-                        Guid.NewGuid(), proposal.ProposalId, corrId, orderRes.BrokerOrderId, securityId,
-                        c.Symbol, OrderSide.Buy, OrderType.Market, qty, entry, 0m,
-                         orderRes.AverageFillPrice, orderRes.Status, modeLabel, orderRes.ErrorMessage, _clock.UtcNow,
-                         proposal.PortfolioId), ct);
-
-                    if (!orderRes.Succeeded)
-                    {
-                        await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Failed, orderRes.ErrorMessage, _clock.UtcNow, ct: ct);
-                        continue;
-                    }
-
-                    var fillPrice = orderRes.AverageFillPrice ?? entry;
-                    await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Filled,
-                        $"Scanner auto-filled [{modeLabel}] @ ₹{fillPrice:0.00} ({orderRes.BrokerOrderId})", _clock.UtcNow, ct: ct);
-                    await _redis.SetLtpAsync(securityId, fillPrice, ct);
-
-                    var position = new PositionState(
-                        Guid.NewGuid(), proposal.ProposalId, c.Symbol, securityId, securityId,
-                        c.Symbol, direction, fillPrice, qty, qty, lotSize, sl, fillPrice, sl, t1,
-                        hardSlPct, 60, 0.02m, _clock.UtcNow, null, false, false, false,
-                        StrategyName: run.ScannerId,
-                        ExecutionMode: modeLabel,
-                         MaxRiskInr: maxRisk,
-                         PortfolioId: proposal.PortfolioId);
-
-                    await _positionMonitor.RegisterPositionAsync(position, ct);
-
-                    // Subscribe live ticks for this newly opened scanner position so MTM/SL/Target stay live.
-                    if (_subscriptionManager is not null && scrip is not null)
-                    {
-                        try
-                        {
-                            await _subscriptionManager.SubscribeAsync([(seg, securityId)], requestCode: seg == DhanExchangeSegment.NseEq ? 17 : 21, ct);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogDebug(ex, "Live feed subscription failed for scanner position {Symbol}", c.Symbol);
-                        }
-                    }
-
-                    processed++;
-
-                    await _telegram.SendAlertAsync(
-                        $"🤖 [{modeLabel} SCANNER EXECUTED] {run.ScannerId} — {c.Symbol}\n" +
-                        $"Dir: {direction} | Qty: {qty} ({rawLots}L)\n" +
-                        $"Execute: ₹{fillPrice:0.00} | Target: ₹{t1:0.00} (+₹{projectedProfit:0.00}) | SL: ₹{sl:0.00} (-₹{maxRisk:0.00}) | R:R 1:{rr:0.00}",
-                        ct);
                 }
                 catch (Exception ex)
                 {
@@ -294,5 +156,233 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         {
             _slotLock.Release();
         }
+    }
+
+    public async Task<ScannerTradeActionResult> ExecuteOrProposeCandidateAsync(
+        string scannerId,
+        ScannerCandidateResult candidate,
+        bool forceApproval = false,
+        CancellationToken ct = default)
+    {
+        if (candidate.ReferencePrice is not > 0m || candidate.StopLoss is not > 0m || candidate.Target1 is not > 0m)
+        {
+            return new ScannerTradeActionResult(false, "Rejected", null, "Candidate is missing valid Entry, Stop Loss, or Target1.");
+        }
+
+        var cfg = _settings.Current;
+        var portfolioId = _portfolioService is null
+            ? (Guid?)null
+            : (await _portfolioService.GetExecutionPortfolioAsync("default", cfg.ExecutionMode, ct)).PortfolioId;
+        var nowUtc = _clock.UtcNow;
+        var todayIst = IstTime.TodayIst(nowUtc);
+        var shouldAutoExecute = !forceApproval
+                                && cfg.AutoExecuteScannerSignals
+                                && ((cfg.ExecutionMode == ExecutionMode.Paper && cfg.AutoExecuteInPaperMode)
+                                    || (cfg.ExecutionMode == ExecutionMode.Live && cfg.AutoExecuteInLiveMode));
+
+        await _slotLock.WaitAsync(ct);
+        try
+        {
+            var maxOpen = Math.Max(1, _riskOptions.MaxOpenPositions);
+            if (_positionMonitor.OpenPositions.Count >= maxOpen)
+            {
+                return new ScannerTradeActionResult(false, "Rejected", null,
+                    $"Max open positions reached ({_positionMonitor.OpenPositions.Count}/{maxOpen}).");
+            }
+
+            if (_positionMonitor.OpenPositions.Any(p => p.TradingSymbol.Equals(candidate.Symbol, StringComparison.OrdinalIgnoreCase)))
+            {
+                return new ScannerTradeActionResult(false, "Skipped", null,
+                    $"An open position already exists for {candidate.Symbol}.");
+            }
+
+            var activePendingSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var recentProposals = await _proposalRepo.GetRecentAsync(50, ct);
+                foreach (var rp in recentProposals.Where(p => p.Status == ProposalStatus.Notified && p.ExpiresAtUtc > nowUtc))
+                {
+                    activePendingSymbols.Add(rp.Contract.TradingSymbol);
+                }
+            }
+            catch
+            {
+                // Non-fatal
+            }
+
+            if (activePendingSymbols.Contains(candidate.Symbol))
+            {
+                return new ScannerTradeActionResult(false, "Skipped", null,
+                    $"A pending approval proposal already exists for {candidate.Symbol}.");
+            }
+
+            return await ProcessCandidateAsync(scannerId, candidate, cfg, portfolioId, shouldAutoExecute, activePendingSymbols, nowUtc, todayIst, ct);
+        }
+        finally
+        {
+            _slotLock.Release();
+        }
+    }
+
+    private async Task<ScannerTradeActionResult> ProcessCandidateAsync(
+        string scannerId,
+        ScannerCandidateResult c,
+        ExecutionSettingsSnapshot cfg,
+        Guid? portfolioId,
+        bool shouldAutoExecute,
+        HashSet<string> activePendingSymbols,
+        DateTime nowUtc,
+        DateOnly todayIst,
+        CancellationToken ct)
+    {
+        var modeLabel = cfg.ExecutionMode.ToString().ToUpperInvariant();
+        var maxOpen = Math.Max(1, _riskOptions.MaxOpenPositions);
+        var entry = c.ReferencePrice!.Value;
+        var sl = c.StopLoss!.Value;
+        var t1 = c.Target1!.Value;
+        var isShort = c.Direction.Contains("SHORT", StringComparison.OrdinalIgnoreCase)
+                      || c.Direction.Contains("BEAR", StringComparison.OrdinalIgnoreCase)
+                      || c.Direction.Contains("PE", StringComparison.OrdinalIgnoreCase);
+        var direction = isShort ? TradeDirection.ShortPE : TradeDirection.LongCE;
+        var riskPerUnit = Math.Abs(entry - sl);
+        if (riskPerUnit <= 0m)
+        {
+            return new ScannerTradeActionResult(false, "Rejected", null, "Entry and Stop Loss cannot be identical.");
+        }
+
+        var scrip = _scripMaster.AllInstruments.FirstOrDefault(i =>
+            i.SymbolName.Equals(c.Symbol, StringComparison.OrdinalIgnoreCase)
+            || i.TradingSymbol.Equals(c.Symbol, StringComparison.OrdinalIgnoreCase));
+
+        // In LIVE mode, never guess securityId — require verified Scrip Master entry.
+        if (cfg.ExecutionMode == ExecutionMode.Live && scrip is null)
+        {
+            _logger.LogWarning("[LIVE] Skipping scanner candidate {Symbol}: not found in DhanHQ Scrip Master", c.Symbol);
+            return new ScannerTradeActionResult(false, "Rejected", null, $"[LIVE] {c.Symbol} not found in DhanHQ Scrip Master.");
+        }
+
+        var securityId = scrip?.SecurityId ?? c.InstrumentId;
+        var seg = scrip?.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) == true
+            ? DhanExchangeSegment.NseEq
+            : DhanExchangeSegment.NseFno;
+        var lotSize = scrip?.LotSize > 0 ? scrip.LotSize : 1;
+        var riskBudget = _riskOptions.EffectiveMaxLossPerTradeInr;
+        var lotsByRisk = (int)Math.Floor(riskBudget / (riskPerUnit * lotSize));
+        var perSlotCapital = _riskOptions.CapitalInr / maxOpen;
+        var lotsByCapital = entry * lotSize > 0m ? (int)Math.Floor(perSlotCapital / (entry * lotSize)) : lotsByRisk;
+        var rawLots = Math.Max(1, lotsByCapital > 0 ? Math.Min(lotsByRisk, lotsByCapital) : lotsByRisk);
+        var qty = rawLots * lotSize;
+        var hardSlPct = Math.Clamp(riskPerUnit / entry, 0.01m, 0.90m);
+        var rr = Math.Round(Math.Abs(t1 - entry) / riskPerUnit, 2);
+        var maxRisk = Math.Round(riskPerUnit * qty, 2);
+        var projectedProfit = Math.Round(Math.Abs(t1 - entry) * qty, 2);
+
+        var contract = new SelectedContract(
+            securityId, c.Symbol, c.Symbol, todayIst, 1, entry, direction, false,
+            StrikeRegime.StandardBreakout, entry, 1m, 0m, 0m, 0m, 0m, 0, 0m, lotSize,
+            1m, rawLots, 60, 0.02m, hardSlPct, rr, $"Scanner {scannerId}");
+
+        // Approval-required path (LIVE safe default, or PAPER with auto-paper off, or forceApproval):
+        // Create HITL proposal (Status = Notified) and ask user in Telegram + Dashboard UI.
+        if (!shouldAutoExecute)
+        {
+            var ttlMinutes = cfg.ExecutionMode == ExecutionMode.Live ? 5 : 15;
+            var hitlProposal = new TradeProposal(
+                Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
+                entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
+                [$"Scanner: {scannerId}", c.Explanation],
+                ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes),
+                PortfolioId: portfolioId);
+
+            await _proposalRepo.CreateAsync(hitlProposal, ct);
+            await _redis.SetLtpAsync(securityId, entry, ct);
+            var dailyPnl = await _redis.GetDailyPnlAsync(todayIst, ct);
+            var msgId = await _telegram.SendTradeProposalAsync(hitlProposal, 0m, dailyPnl, ct);
+            await _proposalRepo.UpdateStatusAsync(hitlProposal.ProposalId, ProposalStatus.Notified,
+                $"Awaiting approval [{modeLabel}] — Scanner {scannerId}", telegramMessageId: msgId, ct: ct);
+            if (_realtime is not null)
+            {
+                try { await _realtime.PublishAsync("Proposals", "ProposalChanged", new { hitlProposal.ProposalId, status = "Notified" }, ct); } catch { }
+            }
+
+            activePendingSymbols.Add(c.Symbol);
+            _logger.LogInformation("[{Mode} HITL] Queued scanner proposal {ProposalId} for {Scanner}/{Symbol} awaiting Telegram/UI approval",
+                modeLabel, hitlProposal.ProposalId, scannerId, c.Symbol);
+            return new ScannerTradeActionResult(true, "QueuedForApproval", hitlProposal.ProposalId,
+                $"Queued [{modeLabel}] approval for {c.Symbol} (Telegram + Dashboard).");
+        }
+
+        // Auto-execution path (must transition to Notified BEFORE PreTradeRiskGate check).
+        var proposal = new TradeProposal(
+            Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
+            entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
+            [$"Scanner: {scannerId}", c.Explanation],
+            ProposalStatus.Notified, nowUtc, nowUtc.AddMinutes(5),
+            PortfolioId: portfolioId);
+
+        await _proposalRepo.CreateAsync(proposal, ct);
+        await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Notified, "Auto-evaluating scanner setup", ct: ct);
+
+        var riskResult = await _riskGate.ValidateAsync(proposal, rawLots, ct);
+        if (!riskResult.Allowed)
+        {
+            await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.AbortedByRiskGate, riskResult.Reason, nowUtc, ct: ct);
+            return new ScannerTradeActionResult(false, "Rejected", proposal.ProposalId, riskResult.Reason);
+        }
+
+        var corrId = $"SC-{proposal.ProposalId:N}"[..24];
+        var orderReq = new OrderRequest(corrId, securityId, c.Symbol, seg, OrderSide.Buy, OrderType.Market, qty, entry);
+
+        // DynamicExecutionAdapter strictly routes PAPER -> PaperExecutionAdapter (zero broker calls).
+        var orderRes = await _executionAdapter.PlaceOrderAsync(orderReq, ct);
+        await _auditRepo.AddAsync(new OrderAuditRecord(
+            Guid.NewGuid(), proposal.ProposalId, corrId, orderRes.BrokerOrderId, securityId,
+            c.Symbol, OrderSide.Buy, OrderType.Market, qty, entry, 0m,
+            orderRes.AverageFillPrice, orderRes.Status, modeLabel, orderRes.ErrorMessage, _clock.UtcNow,
+            proposal.PortfolioId), ct);
+
+        if (!orderRes.Succeeded)
+        {
+            await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Failed, orderRes.ErrorMessage, _clock.UtcNow, ct: ct);
+            return new ScannerTradeActionResult(false, "Rejected", proposal.ProposalId, orderRes.ErrorMessage ?? "Order failed");
+        }
+
+        var fillPrice = orderRes.AverageFillPrice ?? entry;
+        await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Filled,
+            $"Scanner auto-filled [{modeLabel}] @ ₹{fillPrice:0.00} ({orderRes.BrokerOrderId})", _clock.UtcNow, ct: ct);
+        await _redis.SetLtpAsync(securityId, fillPrice, ct);
+
+        var position = new PositionState(
+            Guid.NewGuid(), proposal.ProposalId, c.Symbol, securityId, securityId,
+            c.Symbol, direction, fillPrice, qty, qty, lotSize, sl, fillPrice, sl, t1,
+            hardSlPct, 60, 0.02m, _clock.UtcNow, null, false, false, false,
+            StrategyName: scannerId,
+            ExecutionMode: modeLabel,
+            MaxRiskInr: maxRisk,
+            PortfolioId: proposal.PortfolioId);
+
+        await _positionMonitor.RegisterPositionAsync(position, ct);
+
+        // Subscribe live ticks for this newly opened scanner position so MTM/SL/Target stay live.
+        if (_subscriptionManager is not null && scrip is not null)
+        {
+            try
+            {
+                await _subscriptionManager.SubscribeAsync([(seg, securityId)], requestCode: seg == DhanExchangeSegment.NseEq ? 17 : 21, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Live feed subscription failed for scanner position {Symbol}", c.Symbol);
+            }
+        }
+
+        await _telegram.SendAlertAsync(
+            $"🤖 [{modeLabel} SCANNER EXECUTED] {scannerId} — {c.Symbol}\n" +
+            $"Dir: {direction} | Qty: {qty} ({rawLots}L)\n" +
+            $"Execute: ₹{fillPrice:0.00} | Target: ₹{t1:0.00} (+₹{projectedProfit:0.00}) | SL: ₹{sl:0.00} (-₹{maxRisk:0.00}) | R:R 1:{rr:0.00}",
+            ct);
+
+        return new ScannerTradeActionResult(true, "AutoExecuted", proposal.ProposalId,
+            $"Auto-executed [{modeLabel}] {c.Symbol} @ ₹{fillPrice:0.00} ({rawLots}L)");
     }
 }

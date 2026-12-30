@@ -95,9 +95,12 @@ public interface IScannerOrchestrator
     IReadOnlyList<Guid> GetActiveRunIds();
 }
 
+public sealed record ScannerTradeActionResult(bool Succeeded, string Action, Guid? ProposalId, string Message);
+
 public interface IScannerSignalExecutor
 {
     Task<int> ExecuteConfirmedCandidatesAsync(ScannerRunRecord run, CancellationToken ct = default);
+    Task<ScannerTradeActionResult> ExecuteOrProposeCandidateAsync(string scannerId, ScannerCandidateResult candidate, bool forceApproval = false, CancellationToken ct = default);
 }
 
 public interface IMarketRealtimePublisher

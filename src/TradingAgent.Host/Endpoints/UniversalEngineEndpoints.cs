@@ -77,6 +77,156 @@ public static class UniversalEngineEndpoints
             return Results.Ok(new { items = all, count = all.Count, generatedAtUtc = clock.UtcNow });
         });
 
+        read.MapGet("/market/map", async (
+            string? basket,
+            Guid? watchlistId,
+            bool? includeSeries,
+            IOptions<UniversalEngineOptions> uOpt,
+            IOptions<TradingOptions> tOpt,
+            IUniversalRepository repo,
+            IDhanScripMasterService scripMaster,
+            IRedisStateService redis,
+            INseMcpClient nseMcp,
+            IScannerDataAccessor data,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var nowUtc = clock.UtcNow;
+            var watchlists = await repo.GetWatchlistsAsync(ct);
+            var basketOptions = new List<object>
+            {
+                new { id = "NIFTY50", label = "NIFTY 50 / Equity Universe", count = uOpt.Value.DefaultEquityUniverse.Length },
+                new { id = "BANKNIFTY", label = "BANK NIFTY Constituents", count = 12 },
+                new { id = "STOCK_BASKET", label = "Configured Stock Basket", count = tOpt.Value.StockBasketSymbols.Length }
+            };
+            foreach (var wl in watchlists)
+            {
+                basketOptions.Add(new { id = $"WATCHLIST:{wl.WatchlistId}", label = $"Watchlist: {wl.Name}", watchlistId = (Guid?)wl.WatchlistId, count = wl.ItemCount });
+            }
+
+            var selectedKey = string.IsNullOrWhiteSpace(basket) ? "NIFTY50" : basket.Trim();
+            Guid? resolvedWlId = watchlistId;
+            if (selectedKey.StartsWith("WATCHLIST:", StringComparison.OrdinalIgnoreCase) &&
+                Guid.TryParse(selectedKey["WATCHLIST:".Length..], out var parsedWl))
+            {
+                resolvedWlId = parsedWl;
+                selectedKey = "WATCHLIST";
+            }
+
+            string[] symbols;
+            if (selectedKey.Equals("BANKNIFTY", StringComparison.OrdinalIgnoreCase))
+            {
+                symbols = ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK", "BANKBARODA", "PNB", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "CANBK"];
+            }
+            else if (selectedKey.Equals("STOCK_BASKET", StringComparison.OrdinalIgnoreCase))
+            {
+                symbols = tOpt.Value.StockBasketSymbols;
+            }
+            else if (selectedKey.Equals("WATCHLIST", StringComparison.OrdinalIgnoreCase) && resolvedWlId.HasValue)
+            {
+                var detail = await repo.GetWatchlistDetailAsync(resolvedWlId.Value, ct);
+                symbols = detail.Items.Select(i => i.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            }
+            else
+            {
+                selectedKey = "NIFTY50";
+                symbols = uOpt.Value.DefaultEquityUniverse;
+            }
+
+            symbols = symbols.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToUpperInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            var mcpBySymbol = new Dictionary<string, NormalizedQuote>(StringComparer.OrdinalIgnoreCase);
+            if (symbols.Length > 0 && nseMcp.IsEnabled)
+            {
+                try
+                {
+                    var bulk = await nseMcp.GetBulkQuotesAsync(symbols, ct);
+                    foreach (var q in bulk) mcpBySymbol[q.Symbol] = q;
+                }
+                catch { /* Non-fatal; DhanHQ Redis LTP still applies */ }
+            }
+
+            var fetchSeries = includeSeries ?? true;
+            var seriesSem = new SemaphoreSlim(6, 6);
+            var itemTasks = symbols.Select(async sym =>
+            {
+                mcpBySymbol.TryGetValue(sym, out var mq);
+                var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
+                    i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
+                    && (i.SymbolName.Equals(sym, StringComparison.OrdinalIgnoreCase)
+                        || i.TradingSymbol.Equals(sym, StringComparison.OrdinalIgnoreCase)));
+                decimal? redisLtp = scrip is not null ? await redis.GetLtpAsync(scrip.SecurityId, ct) : null;
+                var liveLtp = redisLtp is > 0m ? redisLtp.Value : mq?.LastTradedPrice;
+
+                var open = mq?.Open is > 0m ? mq.Open : (liveLtp ?? 0m);
+                var prevClose = mq?.PreviousClose is > 0m ? mq.PreviousClose : (open > 0m ? open : (liveLtp ?? 0m));
+                var high = mq?.High is > 0m ? mq.High : (liveLtp ?? 0m);
+                var low = mq?.Low is > 0m ? mq.Low : (liveLtp ?? 0m);
+                if (liveLtp is > 0m)
+                {
+                    if (high <= 0m || liveLtp.Value > high) high = liveLtp.Value;
+                    if (low <= 0m || liveLtp.Value < low) low = liveLtp.Value;
+                }
+
+                decimal? change = liveLtp is > 0m && prevClose > 0m ? Math.Round(liveLtp.Value - prevClose, 2)
+                    : (mq is not null && mq.PreviousClose > 0m ? Math.Round(mq.LastTradedPrice - mq.PreviousClose, 2) : null);
+                decimal? changePct = liveLtp is > 0m && prevClose > 0m ? Math.Round((liveLtp.Value - prevClose) / prevClose * 100m, 2) : mq?.ChangePct;
+                var provider = redisLtp is > 0m && mq is not null ? "DhanHQ+NSE_MCP"
+                    : redisLtp is > 0m ? "DhanHQ"
+                    : mq is not null ? mq.Provider : "Unavailable";
+                var quality = liveLtp is > 0m ? "Valid" : "Missing";
+
+                var sparkline = new List<object>();
+                if (fetchSeries)
+                {
+                    await seriesSem.WaitAsync(ct);
+                    try
+                    {
+                        var candles = await data.GetHistoricalCandlesAsync(sym, "1d", 14, ct);
+                        foreach (var c in candles.TakeLast(15))
+                        {
+                            sparkline.Add(new { t = c.StartTimeUtc, p = c.Close });
+                        }
+                        if (liveLtp is > 0m && (candles.Count == 0 || candles[^1].Close != liveLtp.Value))
+                        {
+                            sparkline.Add(new { t = nowUtc, p = liveLtp.Value });
+                        }
+                    }
+                    catch { /* Leave sparkline empty if history unavailable */ }
+                    finally { seriesSem.Release(); }
+                }
+
+                return new
+                {
+                    symbol = sym,
+                    securityId = scrip?.SecurityId ?? mq?.InstrumentId ?? sym,
+                    ltp = liveLtp,
+                    open = open > 0m ? (decimal?)open : null,
+                    high = high > 0m ? (decimal?)high : null,
+                    low = low > 0m ? (decimal?)low : null,
+                    previousClose = prevClose > 0m ? (decimal?)prevClose : null,
+                    change,
+                    changePct,
+                    volume = mq?.Volume,
+                    provider,
+                    quality,
+                    retrievedAtUtc = mq?.RetrievedAtUtc ?? nowUtc,
+                    sparkline
+                };
+            });
+
+            var items = await Task.WhenAll(itemTasks);
+            return Results.Ok(new
+            {
+                basket = selectedKey,
+                watchlistId = resolvedWlId,
+                baskets = basketOptions,
+                items,
+                count = items.Length,
+                generatedAtUtc = nowUtc
+            });
+        });
+
         read.MapGet("/market/candles/{symbol}", async (string symbol, string? interval, int? days, IScannerDataAccessor data, IClock clock, CancellationToken ct) =>
         {
             var candles = await data.GetHistoricalCandlesAsync(symbol, interval ?? "5m", days ?? 10, ct);
@@ -225,6 +375,23 @@ public static class UniversalEngineEndpoints
         {
             var c = await repo.GetCandidateByIdAsync(candidateId, ct);
             return c is null ? Results.NotFound(new { error = "Candidate not found." }) : Results.Ok(new { candidate = c, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapPost("/scanner-candidates/{candidateId:guid}/trade", async (
+            Guid candidateId,
+            ScannerCandidateTradeRequest? body,
+            IUniversalRepository repo,
+            IScannerSignalExecutor signalExecutor,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var c = await repo.GetCandidateByIdAsync(candidateId, ct);
+            if (c is null)
+                return Results.NotFound(new { error = "Candidate not found." });
+
+            var scannerId = string.IsNullOrWhiteSpace(body?.ScannerId) ? "SCANNER_MANUAL" : body.ScannerId!;
+            var result = await signalExecutor.ExecuteOrProposeCandidateAsync(scannerId, c, body?.ForceApproval ?? false, ct);
+            return Results.Ok(new { result, generatedAtUtc = clock.UtcNow });
         });
 
         write.MapPost("/scanner-runs/{runId:guid}/cancel", (Guid runId, IScannerOrchestrator orchestrator, IClock clock) =>
@@ -578,3 +745,6 @@ public static class UniversalEngineEndpoints
         return app;
     }
 }
+
+public sealed record ScannerCandidateTradeRequest(string? ScannerId = null, bool ForceApproval = false);
+

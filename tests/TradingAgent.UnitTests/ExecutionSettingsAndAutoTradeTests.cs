@@ -195,4 +195,91 @@ public sealed class ExecutionSettingsAndAutoTradeTests
             Arg.Is<PositionState>(p => p.StrategyName == "NSE_EOD" && p.ExecutionMode == "PAPER" && p.HardSlPrice == 1470m && p.Target1Price == 1560m),
             Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task ExecuteOrProposeCandidateAsync_WhenForceApprovalTrue_QueuesHitlTelegramAndDashboardWithoutExecuting()
+    {
+        var settingsSvc = new ExecutionSettingsService(
+            Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper, AutoExecuteInPaperMode = true, AutoExecuteScannerSignals = true }),
+            FixedClock(), NullLogger<ExecutionSettingsService>.Instance);
+
+        var adapter = Substitute.For<IExecutionAdapter>();
+        var proposalRepo = Substitute.For<ITradeProposalRepository>();
+        proposalRepo.GetRecentAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<TradeProposal>());
+        var telegram = Substitute.For<ITelegramHitlService>();
+        telegram.SendTradeProposalAsync(Arg.Any<TradeProposal>(), Arg.Any<decimal>(), Arg.Any<decimal>(), Arg.Any<CancellationToken>()).Returns(42L);
+        var realtime = Substitute.For<IMarketRealtimePublisher>();
+        var monitor = Substitute.For<IPositionMonitor>();
+        monitor.OpenPositions.Returns(Array.Empty<PositionState>());
+
+        var executor = new ScannerSignalExecutor(
+            settingsSvc, adapter, Substitute.For<IPreTradeRiskGate>(), monitor,
+            proposalRepo, Substitute.For<IOrderAuditRepository>(), Substitute.For<IRedisStateService>(),
+            Substitute.For<IDhanScripMasterService>(), telegram,
+            Options.Create(new RiskOptions { CapitalInr = 200_000m, MaxRiskPerTradePct = 0.015m, MaxOpenPositions = 5 }),
+            FixedClock(), NullLogger<ScannerSignalExecutor>.Instance, realtime: realtime);
+
+        var now = new DateTimeOffset(FixedUtc, TimeSpan.Zero);
+        var candidate = new ScannerCandidateResult(
+            Guid.NewGuid(), "RELIANCE", "RELIANCE", "LONG", 2900m, 2890m, 2910m, 2850m, 3000m, null, 2.0m,
+            new SetupScore(78, 0, 50, 75, 75, 75, 90, 0, 80, 78, "Breakout"),
+            null, CandidateLifecycleStage.Watch, "WATCH",
+            "Watch candidate", [], [], [], "NSE_MCP_LIVE", DataQualityStatus.Valid, now);
+
+        var res = await executor.ExecuteOrProposeCandidateAsync("VCP_SCAN", candidate, forceApproval: true);
+
+        Assert.True(res.Succeeded);
+        Assert.Equal("QueuedForApproval", res.Action);
+        Assert.NotNull(res.ProposalId);
+        await adapter.DidNotReceive().PlaceOrderAsync(Arg.Any<OrderRequest>(), Arg.Any<CancellationToken>());
+        await telegram.Received(1).SendTradeProposalAsync(Arg.Is<TradeProposal>(p => p.Contract.TradingSymbol == "RELIANCE"), 0m, 0m, Arg.Any<CancellationToken>());
+        await proposalRepo.Received(1).UpdateStatusAsync(res.ProposalId!.Value, ProposalStatus.Notified, Arg.Any<string>(), telegramMessageId: 42L, ct: Arg.Any<CancellationToken>());
+        await realtime.Received(1).PublishAsync("Proposals", "ProposalChanged", Arg.Any<object>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ExecuteOrProposeCandidateAsync_WhenPaperAutoExecuteOn_ExecutesDirectlyInPaperMode()
+    {
+        var settingsSvc = new ExecutionSettingsService(
+            Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper, AutoExecuteInPaperMode = true, AutoExecuteScannerSignals = true }),
+            FixedClock(), NullLogger<ExecutionSettingsService>.Instance);
+
+        var dhanRest = Substitute.For<IDhanRestClient>();
+        var redis = Substitute.For<IRedisStateService>();
+        redis.GetLtpAsync("TCS", Arg.Any<CancellationToken>()).Returns(4100m);
+        var adapter = new DynamicExecutionAdapter(
+            settingsSvc,
+            new PaperExecutionAdapter(redis, NullLogger<PaperExecutionAdapter>.Instance),
+            new DhanLiveExecutionAdapter(dhanRest, NullLogger<DhanLiveExecutionAdapter>.Instance));
+        var riskGate = Substitute.For<IPreTradeRiskGate>();
+        riskGate.ValidateAsync(Arg.Any<TradeProposal>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new RiskGateResult(true, "OK", 4100m, 0m));
+        var monitor = Substitute.For<IPositionMonitor>();
+        monitor.OpenPositions.Returns(Array.Empty<PositionState>());
+        var proposalRepo = Substitute.For<ITradeProposalRepository>();
+        proposalRepo.GetRecentAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<TradeProposal>());
+
+        var executor = new ScannerSignalExecutor(
+            settingsSvc, adapter, riskGate, monitor,
+            proposalRepo, Substitute.For<IOrderAuditRepository>(), redis,
+            Substitute.For<IDhanScripMasterService>(), Substitute.For<ITelegramHitlService>(),
+            Options.Create(new RiskOptions { CapitalInr = 200_000m, MaxRiskPerTradePct = 0.015m, MaxOpenPositions = 5 }),
+            FixedClock(), NullLogger<ScannerSignalExecutor>.Instance);
+
+        var now = new DateTimeOffset(FixedUtc, TimeSpan.Zero);
+        var candidate = new ScannerCandidateResult(
+            Guid.NewGuid(), "TCS", "TCS", "LONG", 4100m, 4090m, 4110m, 4040m, 4220m, null, 2.0m,
+            new SetupScore(84, 0, 50, 80, 80, 80, 95, 0, 84, 82, "ORB"),
+            null, CandidateLifecycleStage.Breakout, "CONFIRMED_TRADE_CANDIDATE",
+            "ORB Breakout", [], [], [], "DhanHQ", DataQualityStatus.Valid, now);
+
+        var res = await executor.ExecuteOrProposeCandidateAsync("ORB_SCAN", candidate, forceApproval: false);
+
+        Assert.True(res.Succeeded);
+        Assert.Equal("AutoExecuted", res.Action);
+        await dhanRest.DidNotReceive().PlaceOrderAsync(Arg.Any<OrderRequest>(), Arg.Any<CancellationToken>());
+        await monitor.Received(1).RegisterPositionAsync(
+            Arg.Is<PositionState>(p => p.TradingSymbol == "TCS" && p.StrategyName == "ORB_SCAN" && p.ExecutionMode == "PAPER"),
+            Arg.Any<CancellationToken>());
+    }
 }

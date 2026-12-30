@@ -12,6 +12,7 @@ import {
   Globe,
   HeartPulse,
   LayoutDashboard,
+  LayoutGrid,
   Lock,
   LogOut,
   Menu,
@@ -72,6 +73,7 @@ import { WatchlistsBacktestPage } from './pages/WatchlistsBacktestPage';
 import { ProvidersAdminPage } from './pages/ProvidersAdminPage';
 import { NseMcpPage } from './pages/NseMcpPage';
 import { PortfolioPage } from './pages/PortfolioPage';
+import { MarketMapPage, type MarketMapResponse } from './pages/MarketMapPage';
 
 type TabId =
   | 'overview'
@@ -83,6 +85,7 @@ type TabId =
   | 'orders'
   | 'health'
   | 'ume-market'
+  | 'ume-market-map'
   | 'ume-nse-mcp'
   | 'ume-scanners'
   | 'ume-intel'
@@ -102,6 +105,7 @@ const TRADING_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = 
 
 const UME_NAV: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'ume-market', label: 'Market Hub & SMC', icon: <BarChart3 size={16} /> },
+  { id: 'ume-market-map', label: 'Market Map', icon: <LayoutGrid size={16} /> },
   { id: 'ume-nse-mcp', label: 'NSE MCP & Bhavcopy', icon: <Database size={16} /> },
   { id: 'ume-scanners', label: 'Scanners (12)', icon: <Radar size={16} /> },
   { id: 'ume-intel', label: 'News & Macro', icon: <Globe size={16} /> },
@@ -119,8 +123,9 @@ const TAB_META: Record<TabId, { title: string; subtitle: string }> = {
   orders: { title: 'Orders & Strategy Signals', subtitle: 'Broker order book, PostgreSQL audit log & full signal gate audit trail' },
   health: { title: 'System Health & Configuration', subtitle: 'All 9 dependency checks, probe latencies, funds & masked runtime config' },
   'ume-market': { title: 'Market Hub, Breadth, Volume Profile & SMC', subtitle: 'NSE trading calendar, DMA participation, POC/VAH/VAL, SMC outputs & OI movers' },
+  'ume-market-map': { title: 'Market Map — Live Basket Cards', subtitle: 'Responsive heatmap cards by Nifty, Bank Nifty, or Watchlists with real-time quotes & mini price charts' },
   'ume-nse-mcp': { title: 'Official NSE MCP & Bhavcopy Data', subtitle: 'Free mcp.nseindia.in EOD bhavcopy history, breadth, corporate actions, delayed quotes & tool discovery' },
-  'ume-scanners': { title: 'Universal Market Scanners (12)', subtitle: 'Independent, versioned scanners with freshness gating & Central Risk Engine (recommendations only)' },
+  'ume-scanners': { title: 'Universal Market Scanners (12)', subtitle: 'Independent, versioned scanners with freshness gating & Central Risk Engine (auto or HITL approval)' },
   'ume-intel': { title: 'News, Macro & Geopolitical Intelligence', subtitle: 'Automated official RBI/SEBI RSS, licensed news API, ECB FX, FRED macro & sentiment heatmap' },
   'ume-watchlists': { title: 'Watchlists, Accuracy & Backtesting', subtitle: 'Unified risk calculator, direction-adjusted returns & no-look-ahead-bias backtests' },
   'ume-admin': { title: 'Provider Registry & Admin', subtitle: 'Automated data provider health probes, secret references & scanner schedule toggles' },
@@ -138,6 +143,7 @@ export function App() {
   const [timeframe, setTimeframe] = useState<string>('5m');
   const [perfStrategy, setPerfStrategy] = useState<string>('all');
   const [perfMode, setPerfMode] = useState<string>('all');
+  const [marketMapBasket, setMarketMapBasket] = useState<string>('NIFTY50');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [sseState, setSseState] = useState<'connecting' | 'live' | 'fallback'>('connecting');
@@ -364,6 +370,13 @@ export function App() {
     queryFn: () => api.get<any>('/api/v1/market/candles/NIFTY?interval=5m&days=3'),
     enabled: canRead && tab === 'ume-market',
     refetchInterval: 30_000,
+  });
+
+  const marketMapQuery = useQuery({
+    queryKey: ['ume-market-map', marketMapBasket],
+    queryFn: () => api.get<MarketMapResponse>(`/api/v1/market/map?basket=${encodeURIComponent(marketMapBasket)}`),
+    enabled: canRead && tab === 'ume-market-map',
+    refetchInterval: 4_000,
   });
 
   const scannersQuery = useQuery({
@@ -643,6 +656,24 @@ export function App() {
       setSelectedRun(res.run);
     } catch (err) {
       pushToast('err', err instanceof Error ? err.message : 'Failed loading run details');
+    }
+  };
+
+  const handleTakeScannerCall = async (candidate: ScannerCandidateResult, scannerId: string, forceApproval = false) => {
+    setBusyAction(`take-${candidate.candidateId}`);
+    try {
+      const res = await api.post<{ result: { succeeded: boolean; action: string; proposalId?: string; message: string } }>(
+        `/api/v1/scanner-candidates/${candidate.candidateId}/trade`,
+        { scannerId, forceApproval }
+      );
+      queryClient.invalidateQueries({ queryKey: ['proposals'] });
+      queryClient.invalidateQueries({ queryKey: ['positions'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
+      pushToast(res.result.succeeded ? 'ok' : 'err', res.result.message);
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : 'Failed to take call on candidate');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -994,6 +1025,17 @@ export function App() {
             />
           )}
 
+          {tab === 'ume-market-map' && (
+            <MarketMapPage
+              data={marketMapQuery.data}
+              selectedBasket={marketMapBasket}
+              onSelectBasket={setMarketMapBasket}
+              onRefresh={() => marketMapQuery.refetch()}
+              isFetching={marketMapQuery.isFetching}
+              nowMs={nowMs}
+            />
+          )}
+
           {tab === 'ume-nse-mcp' && (
             <NseMcpPage nowMs={nowMs} onToast={pushToast} />
           )}
@@ -1005,10 +1047,12 @@ export function App() {
               lastRun={selectedRun}
               nowMs={nowMs}
               runningScannerId={runningScannerId}
+              takingCandidateId={busyAction?.startsWith('take-') ? busyAction.slice(5) : null}
               onRunScanner={handleRunScanner}
               onToggleScanner={handleToggleScanner}
               onInspectRun={handleInspectRun}
               onAddToWatchlist={handleAddToWatchlist}
+              onTakeCall={handleTakeScannerCall}
               generatedAtUtc={scannersQuery.data?.generatedAtUtc}
             />
           )}
