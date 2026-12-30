@@ -1123,9 +1123,9 @@ public static class DashboardEndpoints
             {
                 return Results.Conflict(new { error = ex.Message });
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException ex)
             {
-                return Results.Problem("Portfolio storage is unavailable. Ensure the database schema is initialized.", statusCode: 503);
+                return Results.Problem($"Portfolio storage is unavailable: {ex.InnerException?.Message ?? ex.Message}", statusCode: 503);
             }
         });
 

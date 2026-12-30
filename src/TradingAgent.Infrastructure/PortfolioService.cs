@@ -20,6 +20,8 @@ public sealed class PortfolioService : IPortfolioService
     private readonly RiskOptions? _riskOptions;
     private readonly ConcurrentDictionary<string, Guid> _selected = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _cashLocks = new();
+    private readonly SemaphoreSlim _schemaLock = new(1, 1);
+    private volatile bool _schemaReady;
 
     public PortfolioService(
         IDbContextFactory<TradingDbContext> factory,
@@ -35,8 +37,29 @@ public sealed class PortfolioService : IPortfolioService
         _riskOptions = riskOptions?.Value;
     }
 
+    private async Task EnsureSchemaInitializedAsync(CancellationToken ct)
+    {
+        if (_schemaReady) return;
+        await _schemaLock.WaitAsync(ct);
+        try
+        {
+            if (_schemaReady) return;
+            await using var db = await _factory.CreateDbContextAsync(ct);
+            if (db.Database.IsRelational())
+            {
+                await PortfolioSchemaBootstrapper.EnsureSchemaAsync(_factory, ct);
+            }
+            _schemaReady = true;
+        }
+        finally
+        {
+            _schemaLock.Release();
+        }
+    }
+
     public async Task<IReadOnlyList<Portfolio>> GetPortfoliosAsync(string ownerKey, CancellationToken ct = default)
     {
+        await EnsureSchemaInitializedAsync(ct);
         var normalizedOwner = PortfolioValidation.NormalizeOwnerKey(ownerKey);
         await using var db = await _factory.CreateDbContextAsync(ct);
         var entities = await db.Portfolios.AsNoTracking()
@@ -49,6 +72,7 @@ public sealed class PortfolioService : IPortfolioService
 
     public async Task<Portfolio?> GetByIdAsync(Guid portfolioId, string ownerKey, CancellationToken ct = default)
     {
+        await EnsureSchemaInitializedAsync(ct);
         var normalizedOwner = PortfolioValidation.NormalizeOwnerKey(ownerKey);
         await using var db = await _factory.CreateDbContextAsync(ct);
         var entity = await db.Portfolios.AsNoTracking()
@@ -58,6 +82,7 @@ public sealed class PortfolioService : IPortfolioService
 
     public async Task<Portfolio> CreateAsync(string ownerKey, CreatePortfolioRequest request, CancellationToken ct = default)
     {
+        await EnsureSchemaInitializedAsync(ct);
         var nameError = PortfolioValidation.ValidateName(request.Name);
         if (nameError.Length > 0) throw new ArgumentException(nameError, nameof(request));
         if (!Enum.IsDefined(request.Type)) throw new ArgumentException("Unsupported portfolio type.", nameof(request));

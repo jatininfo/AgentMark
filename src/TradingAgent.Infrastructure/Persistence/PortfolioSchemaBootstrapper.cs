@@ -61,21 +61,6 @@ public static class PortfolioSchemaBootstrapper
             ALTER TABLE IF EXISTS portfolio_ledger_entries ADD COLUMN IF NOT EXISTS "CreatedAtUtc" timestamp with time zone NOT NULL DEFAULT now();
             ALTER TABLE IF EXISTS portfolio_ledger_entries ADD COLUMN IF NOT EXISTS "CreatedBy" varchar(200) NOT NULL DEFAULT 'system';
 
-            CREATE UNIQUE INDEX IF NOT EXISTS "IX_portfolios_OwnerKey_Name"
-                ON portfolios ("OwnerKey", "Name");
-            CREATE INDEX IF NOT EXISTS "IX_portfolios_OwnerKey_Status"
-                ON portfolios ("OwnerKey", "Status");
-            CREATE INDEX IF NOT EXISTS "IX_portfolio_ledger_entries_PortfolioId_CreatedAtUtc"
-                ON portfolio_ledger_entries ("PortfolioId", "CreatedAtUtc");
-            CREATE UNIQUE INDEX IF NOT EXISTS "IX_portfolio_ledger_entries_PortfolioId_Reference_EntryType"
-                ON portfolio_ledger_entries ("PortfolioId", "Reference", "EntryType");
-            CREATE INDEX IF NOT EXISTS "IX_trade_proposals_PortfolioId"
-                ON trade_proposals ("PortfolioId");
-            CREATE INDEX IF NOT EXISTS "IX_order_audit_logs_PortfolioId"
-                ON order_audit_logs ("PortfolioId");
-            CREATE INDEX IF NOT EXISTS "IX_positions_PortfolioId"
-                ON positions ("PortfolioId");
-
             DO $$
             DECLARE
                 col_name text;
@@ -104,6 +89,21 @@ public static class PortfolioSchemaBootstrapper
                     EXECUTE format('ALTER TABLE portfolio_ledger_entries ALTER COLUMN %I DROP NOT NULL', col_name);
                 END LOOP;
             END $$;
+
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_portfolios_OwnerKey_Name"
+                ON portfolios ("OwnerKey", "Name");
+            CREATE INDEX IF NOT EXISTS "IX_portfolios_OwnerKey_Status"
+                ON portfolios ("OwnerKey", "Status");
+            CREATE INDEX IF NOT EXISTS "IX_portfolio_ledger_entries_PortfolioId_CreatedAtUtc"
+                ON portfolio_ledger_entries ("PortfolioId", "CreatedAtUtc");
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_portfolio_ledger_entries_PortfolioId_Reference_EntryType"
+                ON portfolio_ledger_entries ("PortfolioId", "Reference", "EntryType");
+            CREATE INDEX IF NOT EXISTS "IX_trade_proposals_PortfolioId"
+                ON trade_proposals ("PortfolioId");
+            CREATE INDEX IF NOT EXISTS "IX_order_audit_logs_PortfolioId"
+                ON order_audit_logs ("PortfolioId");
+            CREATE INDEX IF NOT EXISTS "IX_positions_PortfolioId"
+                ON positions ("PortfolioId");
             """, ct);
     }
 }
