@@ -15,6 +15,8 @@ import type { OrdersResponse, SignalsResponse } from '../types';
 import { formatIstDateTime, formatPrice } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
 
 interface Props {
   orders?: OrdersResponse;
@@ -37,6 +39,7 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
   const [gateFilter, setGateFilter] = useState<string>('all');
 
   const gates = ['all', ...(signals?.summary.gateBreakdown ?? []).map((g) => g.gate)];
+  const { getScore } = useUnderlyingScores((signals?.items ?? []).map((s) => s.underlying));
 
   const signalItems = (signals?.items ?? []).filter((s) => {
     if (signalFilter === 'passed' && !s.passedFilters) return false;
@@ -279,6 +282,9 @@ export const OrdersSignalsPage: React.FC<Props> = ({ orders, signals, nowMs }) =
                       <td>
                         <div className="mono" style={{ color: 'var(--text-primary)' }}>{s.underlying}</div>
                         <div className="muted" style={{ fontSize: 10.5 }}>{s.strategyName}</div>
+                        <div style={{ marginTop: 3 }}>
+                          <UnderlyingScoreBars score={getScore(s.underlying)} compact />
+                        </div>
                       </td>
                       <td><span className={`badge ${s.direction === 'LongCE' ? 'green' : 'red'}`}>{s.direction}</span></td>
                       <td><span className={`badge ${s.gateStage === 'PASSED' ? 'green' : s.gateStage === 'SCANNER' ? 'blue' : 'amber'}`}>{s.gateStage ?? 'SIGNAL'}</span></td>

@@ -29,6 +29,21 @@ export interface StrategyDescriptorItem {
   lastOutcomeReason: string | null;
 }
 
+export interface UnderlyingScoreBreakdown {
+  symbol: string;
+  fundamentalScore: number;
+  technicalScore: number;
+  sentimentalScore: number;
+  compositeScore: number;
+  hasFundamentals: boolean;
+  hasTechnicals: boolean;
+  hasSentiment: boolean;
+  fundamentalSummary: string;
+  technicalSummary: string;
+  sentimentalSummary: string;
+  computedAtUtc: string;
+}
+
 export interface NewsSentiment {
   symbol?: string | null;
   overallSentiment: number;

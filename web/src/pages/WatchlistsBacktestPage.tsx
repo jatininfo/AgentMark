@@ -18,6 +18,8 @@ import type { BacktestRunResult, BacktestRunSummary, RiskAssessment, WatchlistDt
 import { formatInr, formatIstDateTime } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
 
 interface Props {
   watchlists: WatchlistDto[];
@@ -55,6 +57,7 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
   const [rcStop, setRcStop] = useState(20);
   const [rcLots, setRcLots] = useState(1);
   const [rcResult, setRcResult] = useState<RiskAssessment | null>(null);
+  const { getScore } = useUnderlyingScores([...perfItems.map((i) => i.symbol), btSymbol]);
 
   const runCalc = async () => {
     const res = await onRiskCheck(rcEntry, rcStop, rcLots);
@@ -160,7 +163,12 @@ export const WatchlistsBacktestPage: React.FC<Props> = ({
                 <tbody>
                   {perfItems.map((item) => (
                     <tr key={item.itemId}>
-                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{item.symbol}</td>
+                      <td className="mono" style={{ color: 'var(--text-primary)' }}>
+                        <div>{item.symbol}</div>
+                        <div style={{ marginTop: 3 }}>
+                          <UnderlyingScoreBars score={getScore(item.symbol)} compact />
+                        </div>
+                      </td>
                       <td><span className="badge blue">{item.scannerId}</span></td>
                       <td><span className={`badge ${item.direction.includes('SHORT') ? 'red' : 'green'}`}>{item.direction}</span></td>
                       <td className="num mono">₹{item.referencePrice.toFixed(2)} → {item.currentPrice !== null ? `₹${item.currentPrice.toFixed(2)}` : '—'}</td>

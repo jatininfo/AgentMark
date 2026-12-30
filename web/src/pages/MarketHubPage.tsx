@@ -19,6 +19,8 @@ import type { BreadthResponse, MarketIndicesResponse, OiMoverItem } from '../typ
 import { formatCompactNumber, formatIstTime, formatPrice } from '../lib/format';
 import { TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
 
 interface BackendErrorItem {
   source: string;
@@ -113,6 +115,11 @@ export const MarketHubPage: React.FC<Props> = ({ indices, breadth, oiMovers, sym
     allErrors.push({ source: `Candles & SMC (${symbolAnalytics.symbol})`, message: symbolAnalytics.error });
   }
 
+  const { getScore } = useUnderlyingScores([
+    ...(indices?.indices ?? []).map((i) => i.symbol),
+    symbolAnalytics?.symbol,
+  ]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {allErrors.length > 0 && (
@@ -149,6 +156,7 @@ export const MarketHubPage: React.FC<Props> = ({ indices, breadth, oiMovers, sym
               <span>{idx.regime ?? idx.provider}</span>
               {idx.slope5Day !== undefined && <span className="mono">5D: {idx.slope5Day >= 0 ? '+' : ''}{idx.slope5Day.toFixed(2)}</span>}
             </div>
+            <UnderlyingScoreBars score={getScore(idx.symbol)} compact />
             <TimestampBadge utc={indices?.generatedAtUtc} nowMs={nowMs} prefix="Updated" />
           </div>
         ))}

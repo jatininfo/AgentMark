@@ -16,6 +16,8 @@ import type { OverviewResponse, PositionsResponse } from '../types';
 import { formatInr, formatIstDateTime, formatPct, formatPrice } from '../lib/format';
 import { PriceRangeLadder, RadialGauge, TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
 
 interface Props {
   data?: PositionsResponse;
@@ -31,6 +33,10 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
   const closed = data?.closedPositions ?? [];
   const stats = data?.stats;
   const maxAvg = Math.max(1, Math.abs(stats?.avgWinInr ?? 0), Math.abs(stats?.avgLossInr ?? 0));
+  const { getScore } = useUnderlyingScores([
+    ...open.map((p) => p.underlying || p.tradingSymbol),
+    ...closed.slice(0, 30).map((p) => p.underlying || p.tradingSymbol),
+  ]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -143,6 +149,9 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
                         MFE: <span className="pos">{(p.maxFavorableExcursionPct ?? 0) >= 0 ? '+' : ''}{(p.maxFavorableExcursionPct ?? 0).toFixed(2)}%</span>
                         {' · '}MAE: <span className="neg">{(p.maxAdverseExcursionPct ?? 0).toFixed(2)}%</span>
                         {p.brokerHardSlOrderId ? ` · SL Ord: ${p.brokerHardSlOrderId}` : ''}
+                      </div>
+                      <div style={{ marginTop: 6 }}>
+                        <UnderlyingScoreBars score={getScore(p.underlying || p.tradingSymbol)} compact />
                       </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>

@@ -5,6 +5,8 @@ import type { OverviewResponse, ProposalItem, ProposalsResponse } from '../types
 import { formatInr, formatIstDateTime, formatPct, formatPrice } from '../lib/format';
 import { PriceRangeLadder, RadialGauge, TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
 
 interface Props {
   data?: ProposalsResponse;
@@ -44,6 +46,7 @@ export const ProposalsPage: React.FC<Props> = ({ data, overview, nowMs, busyProp
   const items = data?.items ?? [];
   const pending = items.filter((p) => p.isActionable && new Date(p.expiresAtUtc).getTime() > nowMs);
   const filtered = filter === 'all' ? items : items.filter((p) => p.status.toLowerCase() === filter.toLowerCase());
+  const { getScore } = useUnderlyingScores(items.map((p) => p.underlying || p.contract.tradingSymbol));
 
   const chartData = Object.entries(data?.statusBreakdown ?? {}).map(([status, count]) => ({
     status,
@@ -77,6 +80,9 @@ export const ProposalsPage: React.FC<Props> = ({ data, overview, nowMs, busyProp
             <h3 className="mono" style={{ margin: '8px 0 2px', fontSize: 18 }}>{p.contract.tradingSymbol}</h3>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               {p.lots} lots ({p.quantity} qty) · Expiry {p.contract.expiryDate} ({p.contract.tradingDaysToExpiry} DTE) · Max Risk <strong className="neg mono">{formatInr(p.maxRiskInr)}</strong>
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <UnderlyingScoreBars score={getScore(p.underlying || p.contract.tradingSymbol)} />
             </div>
           </div>
 
@@ -310,7 +316,12 @@ export const ProposalsPage: React.FC<Props> = ({ data, overview, nowMs, busyProp
                 <tbody>
                   {filtered.map((p) => (
                     <tr key={p.proposalId}>
-                      <td className="mono" style={{ color: 'var(--text-primary)' }}>{p.contract.tradingSymbol}</td>
+                      <td className="mono" style={{ color: 'var(--text-primary)' }}>
+                        <div>{p.contract.tradingSymbol}</div>
+                        <div style={{ marginTop: 3 }}>
+                          <UnderlyingScoreBars score={getScore(p.underlying || p.contract.tradingSymbol)} compact />
+                        </div>
+                      </td>
                       <td>
                         <span className={`badge ${p.direction === 'LongCE' ? 'green' : 'red'}`}>
                           {p.direction === 'LongCE' ? 'CE' : 'PE'}

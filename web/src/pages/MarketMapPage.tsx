@@ -18,6 +18,8 @@ import { api } from '../lib/api';
 import { formatPrice } from '../lib/format';
 import { ExpandableCard } from '../components/ExpandableCard';
 import { TimestampBadge } from '../components/Infographics';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
 
 export interface MarketMapBasketOption {
   id: string;
@@ -375,6 +377,8 @@ export const MarketMapPage: React.FC<Props> = ({
       return sortBy === 'pctDesc' ? bp - ap : ap - bp;
     });
   }, [liveMergedItems, search, sortBy]);
+
+  const { getScore } = useUnderlyingScores(filteredItems.map((s) => s.symbol));
 
   const gainers = liveMergedItems.filter((i) => (i.changePct ?? 0) > 0).length;
   const losers = liveMergedItems.filter((i) => (i.changePct ?? 0) < 0).length;
@@ -935,6 +939,9 @@ export const MarketMapPage: React.FC<Props> = ({
                           )}
                         </div>
                       </div>
+
+                      {/* Fundamental / Technical / Sentimental 3-Bar Score */}
+                      <UnderlyingScoreBars score={getScore(stock.symbol)} compact />
 
                       {/* Footer: Open / Prev Close / Provider */}
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--text-muted)', paddingTop: 2 }} className="mono">

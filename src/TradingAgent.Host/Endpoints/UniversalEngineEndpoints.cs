@@ -726,6 +726,23 @@ public static class UniversalEngineEndpoints
             }
         });
 
+        // --- UNDERLYING SCORING (FUNDAMENTAL / TECHNICAL / SENTIMENTAL) ---
+        read.MapGet("/scores/{symbol}", async (string symbol, IUnderlyingScoringService scoring, IClock clock, CancellationToken ct) =>
+        {
+            var score = await scoring.GetScoreAsync(symbol, ct);
+            return Results.Ok(new { score, generatedAtUtc = clock.UtcNow });
+        });
+
+        read.MapGet("/scores", async (string? symbols, IUnderlyingScoringService scoring, IClock clock, CancellationToken ct) =>
+        {
+            var list = (symbols ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var items = list.Length == 0
+                ? new Dictionary<string, UnderlyingScoreBreakdown>(StringComparer.OrdinalIgnoreCase)
+                : await scoring.GetScoresAsync(list, ct);
+            return Results.Ok(new { items, count = items.Count, generatedAtUtc = clock.UtcNow });
+        });
+
         // --- SCANNERS ---
         read.MapGet("/scanners", async (IScannerOrchestrator orchestrator, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
         {

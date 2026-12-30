@@ -382,6 +382,7 @@ builder.Services.AddSingleton<IScanner, BreadthSectorScanner>();
 builder.Services.AddSingleton<IScanner, NewsIntelligenceScanner>();
 builder.Services.AddSingleton<IScanner, PerformanceTrackerScanner>();
 builder.Services.AddSingleton<IScannerOrchestrator, ScannerOrchestrator>();
+builder.Services.AddSingleton<IUnderlyingScoringService, UnderlyingScoringService>();
 builder.Services.AddSingleton<BacktestEngineService>();
 builder.Services.AddHostedService<UniversalEngineSchedulerWorker>();
 

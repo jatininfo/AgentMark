@@ -15,6 +15,8 @@ import {
 import { formatInr, formatIstDateTime, formatPrice } from '../lib/format';
 import { RadialGauge, TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
+import { UnderlyingScoreBars } from '../components/UnderlyingScoreBars';
+import { useUnderlyingScores } from '../hooks/useUnderlyingScores';
 
 interface Props {
   scanners: ScannerSummaryItem[];
@@ -58,6 +60,7 @@ export const ScannersPage: React.FC<Props> = ({
 
   const categories = ['All', ...Array.from(new Set(scanners.map((s) => s.category)))];
   const filtered = categoryFilter === 'All' ? scanners : scanners.filter((s) => s.category === categoryFilter);
+  const { getScore } = useUnderlyingScores((lastRun?.candidates ?? []).map((c) => c.symbol));
 
   const selectedScoreBars = selectedCandidate
     ? [
@@ -247,7 +250,12 @@ export const ScannersPage: React.FC<Props> = ({
                     <tbody>
                       {lastRun.candidates.map((c) => (
                         <tr key={c.candidateId}>
-                          <td className="mono" style={{ color: 'var(--text-primary)' }}>{c.symbol}</td>
+                          <td className="mono" style={{ color: 'var(--text-primary)' }}>
+                            <div>{c.symbol}</div>
+                            <div style={{ marginTop: 3 }}>
+                              <UnderlyingScoreBars score={getScore(c.symbol)} compact />
+                            </div>
+                          </td>
                           <td><span className={`badge ${c.direction.includes('LONG') || c.direction.includes('BULL') ? 'green' : c.direction.includes('SHORT') || c.direction.includes('BEAR') ? 'red' : 'blue'}`}>{c.direction}</span></td>
                           <td className="num mono">
                             {c.referencePrice !== null ? `₹${c.referencePrice.toFixed(1)}` : '—'} / {c.stopLoss !== null ? `₹${c.stopLoss.toFixed(1)}` : '—'} / {c.target1 !== null ? `₹${c.target1.toFixed(1)}` : '—'}
