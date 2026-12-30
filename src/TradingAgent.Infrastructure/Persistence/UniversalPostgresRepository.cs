@@ -160,33 +160,6 @@ public static class UniversalSchemaBootstrapper
             ALTER TABLE IF EXISTS order_audit_logs ADD COLUMN IF NOT EXISTS "PortfolioId" uuid NULL;
             CREATE INDEX IF NOT EXISTS "IX_order_audit_logs_PortfolioId" ON order_audit_logs ("PortfolioId");
 
-            CREATE TABLE IF NOT EXISTS portfolios (
-                "PortfolioId" uuid PRIMARY KEY,
-                "OwnerKey" varchar(200) NOT NULL,
-                "Name" varchar(100) NOT NULL,
-                "Type" varchar(16) NOT NULL,
-                "Status" varchar(16) NOT NULL,
-                "CreatedAtUtc" timestamptz NOT NULL,
-                "ArchivedAtUtc" timestamptz NULL,
-                "MaxRiskInr" numeric(18,2) NOT NULL DEFAULT 0
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS "IX_portfolios_OwnerKey_Name" ON portfolios ("OwnerKey", "Name");
-            CREATE INDEX IF NOT EXISTS "IX_portfolios_OwnerKey_Status" ON portfolios ("OwnerKey", "Status");
-
-            CREATE TABLE IF NOT EXISTS portfolio_ledger_entries (
-                "EntryId" uuid PRIMARY KEY,
-                "PortfolioId" uuid NOT NULL,
-                "EntryType" varchar(24) NOT NULL,
-                "AmountInr" numeric(18,2) NOT NULL,
-                "BalanceAfterInr" numeric(18,2) NOT NULL,
-                "Reference" varchar(200) NOT NULL,
-                "Notes" text NULL,
-                "CreatedAtUtc" timestamptz NOT NULL,
-                "CreatedBy" varchar(200) NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS "IX_portfolio_ledger_entries_PortfolioId_CreatedAtUtc" ON portfolio_ledger_entries ("PortfolioId", "CreatedAtUtc");
-            CREATE UNIQUE INDEX IF NOT EXISTS "IX_portfolio_ledger_entries_PortfolioId_Reference_EntryType" ON portfolio_ledger_entries ("PortfolioId", "Reference", "EntryType");
-
             CREATE TABLE IF NOT EXISTS ume_scanner_runs (
                 run_id uuid PRIMARY KEY,
                 scanner_id varchar(64) NOT NULL,

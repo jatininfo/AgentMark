@@ -377,17 +377,33 @@ pipeline.RegisterTickListener(async (tick, ct) =>
 var infraOpt = app.Services.GetRequiredService<IOptions<InfrastructureOptions>>().Value;
 if (infraOpt.AutoMigrateDatabase)
 {
+    var dbFactory = app.Services.GetRequiredService<IDbContextFactory<TradingDbContext>>();
     try
     {
-        var dbFactory = app.Services.GetRequiredService<IDbContextFactory<TradingDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync();
         await db.Database.EnsureCreatedAsync();
-         await PortfolioSchemaBootstrapper.EnsureSchemaAsync(dbFactory);
-        await UniversalSchemaBootstrapper.EnsureTablesCreatedAsync(dbFactory);
     }
     catch (Exception ex)
     {
         app.Logger.LogWarning(ex, "PostgreSQL EnsureCreated skipped/failed at startup");
+    }
+
+    try
+    {
+        await PortfolioSchemaBootstrapper.EnsureSchemaAsync(dbFactory);
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "PostgreSQL PortfolioSchemaBootstrapper skipped/failed at startup");
+    }
+
+    try
+    {
+        await UniversalSchemaBootstrapper.EnsureTablesCreatedAsync(dbFactory);
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "PostgreSQL UniversalSchemaBootstrapper skipped/failed at startup");
     }
 }
 
