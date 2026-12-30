@@ -45,6 +45,7 @@ public sealed record TradingConfigPatch(
 public sealed record RiskConfigPatch(
     decimal? CapitalInr = null,
     decimal? MaxRiskPerTradePct = null,
+    decimal? PerTradeCapitalPct = null,
     decimal? MaxDailyDrawdownPct = null,
     decimal? MaxSlippagePct = null,
     int? MaxConsecutiveLosses = null,
@@ -331,6 +332,7 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
             {
                 capitalInr = _risk.CapitalInr,
                 maxRiskPerTradePct = _risk.MaxRiskPerTradePct,
+                perTradeCapitalPct = _risk.EffectivePerTradeCapitalPct,
                 maxDailyDrawdownPct = _risk.MaxDailyDrawdownPct,
                 maxSlippagePct = _risk.MaxSlippagePct,
                 maxConsecutiveLosses = _risk.MaxConsecutiveLosses,
@@ -543,6 +545,7 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
             {
                 if (rp.CapitalInr is <= 0) return (false, "Risk.CapitalInr must be > 0.", [], false);
                 if (rp.MaxRiskPerTradePct is <= 0 or > 0.25m) return (false, "Risk.MaxRiskPerTradePct must be between 0 and 0.25 (25%).", [], false);
+                if (rp.PerTradeCapitalPct is <= 0 or > 0.25m) return (false, "Risk.PerTradeCapitalPct must be between 0 and 0.25 (25%).", [], false);
                 if (rp.MaxDailyDrawdownPct is <= 0 or > 0.50m) return (false, "Risk.MaxDailyDrawdownPct must be between 0 and 0.50 (50%).", [], false);
                 if (rp.MaxSlippagePct is < 0 or > 0.25m) return (false, "Risk.MaxSlippagePct must be between 0 and 0.25.", [], false);
                 if (rp.MaxConsecutiveLosses is < 1 or > 20) return (false, "Risk.MaxConsecutiveLosses must be between 1 and 20.", [], false);
@@ -553,6 +556,7 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
 
                 if (rp.CapitalInr.HasValue) _risk.CapitalInr = rp.CapitalInr.Value;
                 if (rp.MaxRiskPerTradePct.HasValue) _risk.MaxRiskPerTradePct = rp.MaxRiskPerTradePct.Value;
+                if (rp.PerTradeCapitalPct.HasValue) _risk.PerTradeCapitalPct = rp.PerTradeCapitalPct.Value;
                 if (rp.MaxDailyDrawdownPct.HasValue) _risk.MaxDailyDrawdownPct = rp.MaxDailyDrawdownPct.Value;
                 if (rp.MaxSlippagePct.HasValue) _risk.MaxSlippagePct = rp.MaxSlippagePct.Value;
                 if (rp.MaxConsecutiveLosses.HasValue) _risk.MaxConsecutiveLosses = rp.MaxConsecutiveLosses.Value;
@@ -816,6 +820,7 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
     {
         dst.CapitalInr = src.CapitalInr;
         dst.MaxRiskPerTradePct = src.MaxRiskPerTradePct;
+        dst.PerTradeCapitalPct = src.PerTradeCapitalPct;
         dst.MaxDailyDrawdownPct = src.MaxDailyDrawdownPct;
         dst.MaxSlippagePct = src.MaxSlippagePct;
         dst.MaxConsecutiveLosses = src.MaxConsecutiveLosses;

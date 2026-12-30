@@ -65,6 +65,7 @@ public sealed class CentralRiskEngine : ICentralRiskEngine
             : stopPts * _risk.MinimumRewardRisk;
         var rr = stopPts > 0m ? Math.Round(rewardPts / stopPts, 2) : 0m;
 
+        var maxTradeCapital = _risk.EffectiveMaxCapitalPerTradeInr;
         var notional = entryPremium * lotSize * lots;
         string decision;
         if (!mandatoryDataValid)
@@ -87,10 +88,10 @@ public sealed class CentralRiskEngine : ICentralRiskEngine
             decision = "NO_TRADE";
             reasons.Add($"Total planned loss ₹{totalRisk:N0} exceeds max allowed ₹{maxLoss:N0} (includes charges/slippage).");
         }
-        else if (notional > _risk.CapitalInr)
+        else if (notional > maxTradeCapital)
         {
             decision = "NO_TRADE";
-            reasons.Add($"Premium notional ₹{notional:N0} exceeds configured capital ₹{_risk.CapitalInr:N0}.");
+            reasons.Add($"Premium notional ₹{notional:N0} exceeds per-trade capital cap ₹{maxTradeCapital:N0} ({_risk.EffectivePerTradeCapitalPct * 100m:0.##}% max).");
         }
         else if (rr < _risk.MinimumRewardRisk)
         {
@@ -130,8 +131,9 @@ public sealed class CentralRiskEngine : ICentralRiskEngine
         var rewardPts = Math.Max(0m, Math.Abs(target1 - entryPrice));
         var rr = Math.Round(rewardPts / stopPts, 2);
         var maxLoss = _risk.EffectiveMaxLossPerTradeInr;
+        var maxTradeCapital = _risk.EffectiveMaxCapitalPerTradeInr;
         var qty = Math.Max(1, (int)Math.Floor(maxLoss / stopPts));
-        var maxQtyByCap = entryPrice > 0m ? (int)Math.Floor(_risk.CapitalInr / entryPrice) : 0;
+        var maxQtyByCap = entryPrice > 0m ? (int)Math.Floor(maxTradeCapital / entryPrice) : 0;
         var finalQty = Math.Max(0, Math.Min(qty, maxQtyByCap));
         var grossRisk = Math.Round(stopPts * finalQty, 2);
 
@@ -144,7 +146,7 @@ public sealed class CentralRiskEngine : ICentralRiskEngine
         else if (finalQty < 1)
         {
             decision = "NO_TRADE";
-            reasons.Add($"Share price ₹{entryPrice:N2} exceeds available capital ₹{_risk.CapitalInr:N0}.");
+            reasons.Add($"Share price ₹{entryPrice:N2} exceeds per-trade capital cap ₹{maxTradeCapital:N0} ({_risk.EffectivePerTradeCapitalPct * 100m:0.##}% max).");
         }
         else if (rr < _risk.MinimumRewardRisk)
         {

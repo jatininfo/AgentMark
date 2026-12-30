@@ -165,6 +165,17 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
             }
         }
 
+        // 9. Per-trade capital allocation cap (hard-capped at 25% of CapitalInr).
+        var maxTradeCapital = _riskOptions.EffectiveMaxCapitalPerTradeInr;
+        if (requiredMargin > maxTradeCapital)
+        {
+            return new RiskGateResult(
+                false,
+                $"Trade capital ₹{requiredMargin:N2} exceeds per-trade capital cap ₹{maxTradeCapital:N2} ({_riskOptions.EffectivePerTradeCapitalPct * 100m:0.##}% of ₹{_riskOptions.CapitalInr:N0}).",
+                currentLtp,
+                slippagePct);
+        }
+
         return new RiskGateResult(true, "All pre-trade risk gates passed.", currentLtp, slippagePct);
     }
 

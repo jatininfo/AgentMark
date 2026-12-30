@@ -184,6 +184,7 @@ export const RuntimeConfigEditor: React.FC<Props> = ({ config, nowMs }) => {
     setRisk({
       capitalInr: toNum(r.capitalInr, 200000),
       maxRiskPerTradePct: toNum(r.maxRiskPerTradePct, 0.015),
+      perTradeCapitalPct: toNum(r.perTradeCapitalPct, 0.25),
       maxDailyDrawdownPct: toNum(r.maxDailyDrawdownPct, 0.04),
       maxSlippagePct: toNum(r.maxSlippagePct, 0.03),
       maxConsecutiveLosses: toNum(r.maxConsecutiveLosses, 2),
@@ -397,6 +398,19 @@ export const RuntimeConfigEditor: React.FC<Props> = ({ config, nowMs }) => {
             <TextField label="Max Open Positions (Risk Gate)" type="number" min={1} max={50} value={risk.maxOpenPositions ?? 5} hint="Default: 5 concurrent trades allowed" onChange={(v) => setRisk({ ...risk, maxOpenPositions: Number(v) })} />
             <TextField label="Capital (INR)" type="number" min={1000} value={risk.capitalInr ?? 200000} onChange={(v) => setRisk({ ...risk, capitalInr: Number(v) })} />
             <TextField label="Max Risk Per Trade (fraction)" type="number" step="0.001" min={0.001} max={0.25} value={risk.maxRiskPerTradePct ?? 0.015} hint="0.015 = 1.5%" onChange={(v) => setRisk({ ...risk, maxRiskPerTradePct: Number(v) })} />
+            <TextField
+              label="Per Trade Capital % (max 25%)"
+              type="number"
+              step="1"
+              min={1}
+              max={25}
+              value={Math.round(Number(risk.perTradeCapitalPct ?? 0.25) * 10000) / 100}
+              hint={`Max 25% of Capital (₹${Math.round(Number(risk.capitalInr ?? 200000) * Math.min(0.25, Math.max(0.01, Number(risk.perTradeCapitalPct ?? 0.25)))).toLocaleString('en-IN')}/trade)`}
+              onChange={(v) => {
+                const pct = Math.min(25, Math.max(1, Number(v) || 1));
+                setRisk({ ...risk, perTradeCapitalPct: Math.round(pct * 100) / 10000 });
+              }}
+            />
             <TextField label="Max Daily Drawdown (fraction)" type="number" step="0.005" min={0.005} max={0.5} value={risk.maxDailyDrawdownPct ?? 0.04} hint="0.04 = 4.0%" onChange={(v) => setRisk({ ...risk, maxDailyDrawdownPct: Number(v) })} />
             <TextField label="Max Slippage (fraction)" type="number" step="0.005" min={0} max={0.25} value={risk.maxSlippagePct ?? 0.03} hint="0.03 = 3.0%" onChange={(v) => setRisk({ ...risk, maxSlippagePct: Number(v) })} />
             <TextField label="Max Consecutive Losses" type="number" min={1} max={20} value={risk.maxConsecutiveLosses ?? 2} onChange={(v) => setRisk({ ...risk, maxConsecutiveLosses: Number(v) })} />

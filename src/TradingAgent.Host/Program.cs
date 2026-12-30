@@ -624,6 +624,7 @@ static void ApplyEnvOverrides(ConfigurationManager config)
         ["EXECUTION_MODE"] = "Trading:ExecutionMode",
         ["CAPITAL_INR"] = "Risk:CapitalInr",
         ["MAX_RISK_PER_TRADE_PCT"] = "Risk:MaxRiskPerTradePct",
+        ["PER_TRADE_CAPITAL_PCT"] = "Risk:PerTradeCapitalPct",
         ["MAX_DAILY_DRAWDOWN_PCT"] = "Risk:MaxDailyDrawdownPct",
         ["MAX_SLIPPAGE_PCT"] = "Risk:MaxSlippagePct",
         ["MAX_OPEN_POSITIONS"] = "Risk:MaxOpenPositions",

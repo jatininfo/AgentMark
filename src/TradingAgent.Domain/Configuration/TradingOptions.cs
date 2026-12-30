@@ -59,6 +59,8 @@ public sealed class RiskOptions
 
     public decimal CapitalInr { get; set; } = 200_000m;
     public decimal MaxRiskPerTradePct { get; set; } = 0.015m;
+    /// <summary>Maximum capital allocation per trade as a fraction of CapitalInr (default 0.25 = 25%, hard-capped at 0.25).</summary>
+    public decimal PerTradeCapitalPct { get; set; } = 0.25m;
     public decimal MaxDailyDrawdownPct { get; set; } = 0.04m;
     public decimal MaxSlippagePct { get; set; } = 0.03m;
     public int MaxConsecutiveLosses { get; set; } = 2;
@@ -74,6 +76,8 @@ public sealed class RiskOptions
     public decimal MinimumRewardRisk { get; set; } = 2.0m;
     public bool IncludeChargesInRisk { get; set; } = true;
     public bool IncludeSlippageInRisk { get; set; } = true;
+    public decimal EffectivePerTradeCapitalPct => Math.Clamp(PerTradeCapitalPct <= 0m ? 0.25m : PerTradeCapitalPct, 0.01m, 0.25m);
+    public decimal EffectiveMaxCapitalPerTradeInr => Math.Round(CapitalInr * EffectivePerTradeCapitalPct, 2);
     public decimal EffectiveMaxLossPerTradeInr =>
         MaximumTotalLossPerTradeInr > 0m
             ? MaximumTotalLossPerTradeInr

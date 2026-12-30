@@ -23,7 +23,15 @@ public sealed class PositionSizingService
         var riskPerLotInr = optionLtp * hardSlPct * lotSize;
         if (riskPerLotInr <= 0m) return 0;
 
-        var rawLots = (int)Math.Floor(riskBudgetInr / riskPerLotInr);
+        var lotsByRisk = (int)Math.Floor(riskBudgetInr / riskPerLotInr);
+        var costPerLotInr = optionLtp * lotSize;
+        var maxCapitalInr = _riskOptions.EffectiveMaxCapitalPerTradeInr;
+        var lotsByCapital = costPerLotInr > 0m ? (int)Math.Floor(maxCapitalInr / costPerLotInr) : lotsByRisk;
+
+        // Even with 1-lot floor override, never exceed the per-trade capital cap (max 25%).
+        if (lotsByCapital < 1) return 0;
+
+        var rawLots = Math.Min(lotsByRisk, lotsByCapital);
 
         // Spec §4.3: Halve calculated lot size when VIX < 11.0 or VIX > 24.0.
         if (indiaVix < _strategyOptions.LowVixThreshold || indiaVix > _strategyOptions.HighVixThreshold)

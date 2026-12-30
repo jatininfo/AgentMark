@@ -16,7 +16,7 @@ public sealed class UniversalMarketEngineTests
     {
         var opts = Options.Create(new RiskOptions
         {
-            CapitalInr = 20_000m,
+            CapitalInr = 40_000m,
             MaximumTotalLossPerTradeInr = 1_500m,
             PreferredOptionStopPoints = 20m,
             MinimumRewardRisk = 2.0m,

@@ -155,13 +155,16 @@ public sealed class PreTradeRiskGateAndExecutionTests
 
         var dhanRest = Substitute.For<IDhanRestClient>();
         var gate = new PreTradeRiskGate(
-            Options.Create(new RiskOptions { CapitalInr = 10_000m, MaxSlippagePct = 0.03m, MaxDailyDrawdownPct = 0.50m }),
+            Options.Create(new RiskOptions { CapitalInr = 60_000m, PerTradeCapitalPct = 0.25m, MaxSlippagePct = 0.03m, MaxDailyDrawdownPct = 0.95m }),
             Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper }),
             redis,
             monitor,
             dhanRest,
             clock,
             NullLogger<PreTradeRiskGate>.Instance);
+
+        // Simulated equity = 60,000 - 52,000 = 8,000; 25% capital cap = 15,000.
+        redis.GetDailyPnlAsync(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(-52_000m);
 
         var proposal = CreateProposal(100m, now.AddMinutes(2)); // lotSize 65 * 2 lots * 100 = 13,000 required
         var rejected = await gate.ValidateAsync(proposal, 2);
@@ -171,9 +174,73 @@ public sealed class PreTradeRiskGateAndExecutionTests
         Assert.Contains("PAPER", rejected.Reason, StringComparison.OrdinalIgnoreCase);
         await dhanRest.DidNotReceive().GetFundLimitAsync(Arg.Any<CancellationToken>());
 
-        // 1 lot * 65 * 100 = 6,500 <= 8,000 -> Allowed
+        // 1 lot * 65 * 100 = 6,500 <= 8,000 and <= 15,000 -> Allowed
         var allowed = await gate.ValidateAsync(proposal, 1);
         Assert.True(allowed.Allowed);
+    }
+
+    [Fact]
+    public async Task PreTradeRiskGate_RejectsWhenTradeCapitalExceedsPerTradeCapitalPctCap()
+    {
+        var now = new DateTime(2026, 12, 25, 5, 0, 0, DateTimeKind.Utc);
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(now);
+
+        var redis = Substitute.For<IRedisStateService>();
+        redis.GetSystemHaltedAsync(Arg.Any<CancellationToken>()).Returns((false, (string?)null));
+        redis.IsInCooldownAsync("NIFTY", Arg.Any<CancellationToken>()).Returns(false);
+        redis.GetConsecutiveLossesAsync(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(0);
+        redis.GetDailyPnlAsync(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(0m);
+        redis.GetLtpAsync("42528", Arg.Any<CancellationToken>()).Returns(100m);
+
+        var monitor = Substitute.For<IPositionMonitor>();
+        monitor.OpenPositions.Returns(Array.Empty<PositionState>());
+
+        // Capital = 200,000; PerTradeCapitalPct = 0.50 -> hard-capped at 25% = 50,000 INR.
+        var risk = new RiskOptions { CapitalInr = 200_000m, PerTradeCapitalPct = 0.50m };
+        Assert.Equal(0.25m, risk.EffectivePerTradeCapitalPct);
+        Assert.Equal(50_000m, risk.EffectiveMaxCapitalPerTradeInr);
+
+        var gate = new PreTradeRiskGate(
+            Options.Create(risk),
+            Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper }),
+            redis,
+            monitor,
+            Substitute.For<IDhanRestClient>(),
+            clock,
+            NullLogger<PreTradeRiskGate>.Instance);
+
+        // 8 lots * 65 * 100 = 52,000 > 50,000 (25% cap) -> Rejected
+        var proposal = CreateProposal(100m, now.AddMinutes(2));
+        var rejected = await gate.ValidateAsync(proposal, 8);
+        Assert.False(rejected.Allowed);
+        Assert.Contains("per-trade capital cap", rejected.Reason, StringComparison.OrdinalIgnoreCase);
+
+        // 7 lots * 65 * 100 = 45,500 <= 50,000 -> Allowed
+        var allowed = await gate.ValidateAsync(proposal, 7);
+        Assert.True(allowed.Allowed);
+    }
+
+    [Fact]
+    public void PositionSizingService_CapsLotsByPerTradeCapitalPctAndNeverExceeds25Pct()
+    {
+        var risk = new RiskOptions
+        {
+            CapitalInr = 200_000m,
+            MaxRiskPerTradePct = 0.20m, // 40,000 risk budget (high enough not to be the binding constraint)
+            PerTradeCapitalPct = 0.15m // 30,000 capital cap per trade
+        };
+        var sizing = new PositionSizingService(Options.Create(risk), Options.Create(new StrategyOptions()));
+
+        // Cost/lot = 100 * 65 = 6,500; 30,000 / 6,500 = 4 lots (26,000 <= 30,000)
+        Assert.Equal(4, sizing.CalculateLots(100m, 0.10m, 65, 14m));
+
+        // Even if 1 lot floor override is true, 1 lot costing 65,000 > 30,000 returns 0 lots
+        Assert.Equal(0, sizing.CalculateLots(1000m, 0.10m, 65, 14m));
+
+        // Even if PerTradeCapitalPct is configured > 0.25, it is hard-capped at 25% (50,000) -> 7 lots (45,500)
+        risk.PerTradeCapitalPct = 0.60m;
+        Assert.Equal(7, sizing.CalculateLots(100m, 0.10m, 65, 14m));
     }
 
     [Fact]

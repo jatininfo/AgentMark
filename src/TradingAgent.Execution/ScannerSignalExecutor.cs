@@ -297,9 +297,24 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         var lotSize = scrip?.LotSize > 0 ? scrip.LotSize : 1;
         var riskBudget = _riskOptions.EffectiveMaxLossPerTradeInr;
         var lotsByRisk = (int)Math.Floor(riskBudget / (riskPerUnit * lotSize));
-        var perSlotCapital = _riskOptions.CapitalInr / maxOpen;
+        var maxTradeCapital = _riskOptions.EffectiveMaxCapitalPerTradeInr;
+        var perSlotCapital = Math.Min(_riskOptions.CapitalInr / maxOpen, maxTradeCapital);
         var lotsByCapital = entry * lotSize > 0m ? (int)Math.Floor(perSlotCapital / (entry * lotSize)) : lotsByRisk;
-        var rawLots = Math.Max(1, lotsByCapital > 0 ? Math.Min(lotsByRisk, lotsByCapital) : lotsByRisk);
+        if (lotsByCapital < 1)
+        {
+            return new ScannerTradeActionResult(false, "Rejected", null,
+                $"1 lot/share capital ₹{entry * lotSize:N2} exceeds per-trade capital limit ₹{perSlotCapital:N2} ({_riskOptions.EffectivePerTradeCapitalPct * 100m:0.##}% max).");
+        }
+        var rawLots = Math.Min(lotsByRisk, lotsByCapital);
+        if (rawLots < 1)
+        {
+            if (!_riskOptions.AllowOneLotFloorOverride)
+            {
+                return new ScannerTradeActionResult(false, "Rejected", null,
+                    $"Calculated lots=0: 1-lot risk ₹{riskPerUnit * lotSize:N2} exceeds risk budget ₹{riskBudget:N2}.");
+            }
+            rawLots = 1;
+        }
         var qty = rawLots * lotSize;
         var hardSlPct = Math.Clamp(riskPerUnit / entry, 0.01m, 0.90m);
         var rr = Math.Round(Math.Abs(t1 - entry) / riskPerUnit, 2);
