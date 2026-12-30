@@ -98,7 +98,13 @@ public sealed class DhanScripMasterService : IDhanScripMasterService
             var isIndex = segment.Equals("I", StringComparison.OrdinalIgnoreCase)
                           || instName.Equals("INDEX", StringComparison.OrdinalIgnoreCase);
 
-            if (!isNseDeriv && !isIndex) continue;
+            var isNseEquity = exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
+                              && segment.Equals("E", StringComparison.OrdinalIgnoreCase)
+                              && (instName.Equals("EQUITY", StringComparison.OrdinalIgnoreCase)
+                                  || instName.Equals("EQ", StringComparison.OrdinalIgnoreCase)
+                                  || instName.Equals("ES", StringComparison.OrdinalIgnoreCase));
+
+            if (!isNseDeriv && !isIndex && !isNseEquity) continue;
 
             var securityId = GetCol(cols, secIdIdx);
             if (string.IsNullOrWhiteSpace(securityId)) continue;

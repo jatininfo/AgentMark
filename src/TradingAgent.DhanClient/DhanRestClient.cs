@@ -814,7 +814,7 @@ public sealed class DhanRestClient : IDhanRestClient
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DhanHQ /marketfeed/quote failed for {Count} equity instruments", numericIds.Length);
+            _logger.LogWarning(ex, "DhanHQ /marketfeed/quote failed for {Count} equity instruments", numericIds.Length);
         }
 
         return result;

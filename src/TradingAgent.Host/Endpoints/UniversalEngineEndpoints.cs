@@ -203,9 +203,11 @@ public static class UniversalEngineEndpoints
             foreach (var sym in symbols)
             {
                 var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
-                    i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
-                    && (i.SymbolName.Equals(sym, StringComparison.OrdinalIgnoreCase)
-                        || i.TradingSymbol.Equals(sym, StringComparison.OrdinalIgnoreCase)));
+                    i.Exchange.Equals("NSE", StringComparison.OrdinalIgnoreCase)
+                    && i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
+                    && (i.TradingSymbol.Equals(sym, StringComparison.OrdinalIgnoreCase)
+                        || i.TradingSymbol.Equals($"{sym}-EQ", StringComparison.OrdinalIgnoreCase)
+                        || i.SymbolName.Equals(sym, StringComparison.OrdinalIgnoreCase)));
                 if (scrip is not null)
                 {
                     scripBySymbol[sym] = scrip;
@@ -259,13 +261,15 @@ public static class UniversalEngineEndpoints
                 DhanEquityQuote? dq = scrip is not null && dhanQuotes.TryGetValue(scrip.SecurityId, out var foundDq) ? foundDq : null;
 
                 decimal? redisLtp = scrip is not null ? await redis.GetLtpAsync(scrip.SecurityId, ct) : null;
-                if (dq is not null && dq.Ltp > 0m && (!redisLtp.HasValue || redisLtp.Value <= 0m))
+                if (dq is not null && dq.Ltp > 0m && (!redisLtp.HasValue || redisLtp.Value != dq.Ltp))
                 {
                     await redis.SetLtpAsync(scrip!.SecurityId, dq.Ltp, ct);
                 }
 
-                var liveLtp = redisLtp is > 0m ? redisLtp.Value
-                    : dq?.Ltp is > 0m ? dq.Ltp
+                // Prefer fresh DhanHQ REST quote when available (never freeze on a stale Redis value),
+                // while allowing live WebSocket Redis ticks when REST quote wasn't fetched.
+                var liveLtp = dq?.Ltp is > 0m ? dq.Ltp
+                    : redisLtp is > 0m ? redisLtp.Value
                     : mq?.LastTradedPrice;
 
                 var open = dq?.Open is > 0m ? dq.Open : (mq?.Open is > 0m ? mq.Open : (liveLtp ?? 0m));
