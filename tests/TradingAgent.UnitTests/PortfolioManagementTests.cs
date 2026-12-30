@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -7,6 +9,8 @@ using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
 using TradingAgent.Execution;
+using TradingAgent.Infrastructure;
+using TradingAgent.Infrastructure.Persistence;
 using Xunit;
 
 namespace TradingAgent.UnitTests;
@@ -134,5 +138,118 @@ public sealed class PortfolioManagementTests
         await posRepo.Received().UpsertAsync(
             Arg.Is<PositionState>(p => p.IsClosed && p.RealizedPnlInr == 100m && p.ExitReason == ExitReason.TargetOnePartial),
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task PortfolioService_CreateDepositWithdrawAndInsufficientFunds()
+    {
+        var now = new DateTime(2026, 12, 30, 5, 0, 0, DateTimeKind.Utc);
+        var (service, _) = CreatePortfolioService(nameof(PortfolioService_CreateDepositWithdrawAndInsufficientFunds), now, capitalInr: 0m);
+
+        var created = await service.CreateAsync("trader1", new CreatePortfolioRequest("Alpha Virtual", PortfolioType.Virtual));
+        await service.SetRiskLimitAsync(created.PortfolioId, "trader1", new PortfolioRiskLimitRequest(25_000m));
+        Assert.Equal("Alpha Virtual", created.Name);
+        Assert.Equal(PortfolioType.Virtual, created.Type);
+
+        var dep = await service.DepositAsync(created.PortfolioId, "trader1", new PortfolioCashMovementRequest(100_000m, "Initial"));
+        Assert.Equal(100_000m, dep.BalanceAfterInr);
+
+        var wdr = await service.WithdrawAsync(created.PortfolioId, "trader1", new PortfolioCashMovementRequest(40_000m, "Partial"));
+        Assert.Equal(60_000m, wdr.BalanceAfterInr);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.WithdrawAsync(created.PortfolioId, "trader1", new PortfolioCashMovementRequest(60_001m, "Too much")));
+    }
+
+    [Fact]
+    public async Task PortfolioService_SelectAndAutoSeedExecutionPortfolio()
+    {
+        var now = new DateTime(2026, 12, 30, 5, 0, 0, DateTimeKind.Utc);
+        var (service, _) = CreatePortfolioService(nameof(PortfolioService_SelectAndAutoSeedExecutionPortfolio), now, capitalInr: 150_000m);
+
+        var autoSeeded = await service.GetExecutionPortfolioAsync("default", ExecutionMode.Paper);
+        Assert.Equal(PortfolioType.Virtual, autoSeeded.Type);
+
+        var summary = await service.GetSummaryAsync(autoSeeded.PortfolioId, "default");
+        Assert.Equal(150_000m, summary.CashBalanceInr);
+        Assert.Equal(150_000m, summary.AvailableBuyingPowerInr);
+
+        var second = await service.CreateAsync("default", new CreatePortfolioRequest("Second Virtual", PortfolioType.Virtual));
+        var selected = await service.SelectAsync(second.PortfolioId, "default");
+        Assert.Equal(second.PortfolioId, selected.PortfolioId);
+
+        var resolved = await service.GetExecutionPortfolioAsync("default", ExecutionMode.Paper);
+        Assert.Equal(second.PortfolioId, resolved.PortfolioId);
+    }
+
+    [Fact]
+    public async Task PortfolioService_SummaryAndCanOpenPositionEnforceBalanceAndRiskCap()
+    {
+        var now = new DateTime(2026, 12, 30, 5, 0, 0, DateTimeKind.Utc);
+        var (service, factory) = CreatePortfolioService(nameof(PortfolioService_SummaryAndCanOpenPositionEnforceBalanceAndRiskCap), now, capitalInr: 50_000m);
+
+        var portfolio = await service.CreateAsync("default", new CreatePortfolioRequest("Capped", PortfolioType.Virtual));
+        await service.SetRiskLimitAsync(portfolio.PortfolioId, "default", new PortfolioRiskLimitRequest(10_000m));
+        await service.DepositAsync(portfolio.PortfolioId, "default", new PortfolioCashMovementRequest(50_000m, "Seed"));
+
+        // Buying power is 50k, risk cap is 10k
+        Assert.True(await service.CanOpenPositionAsync(portfolio.PortfolioId, "default", 8_000m));
+        Assert.False(await service.CanOpenPositionAsync(portfolio.PortfolioId, "default", 12_000m));
+
+        // Add an open position consuming 6,000 max risk and 20,000 exposure
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            db.Positions.Add(new PositionEntity
+            {
+                PositionId = Guid.NewGuid(),
+                ProposalId = Guid.NewGuid(),
+                PortfolioId = portfolio.PortfolioId,
+                Underlying = "NIFTY",
+                FuturesSecurityId = "FUT1",
+                OptionSecurityId = "OPT1",
+                TradingSymbol = "NIFTY26DEC24000CE",
+                Direction = TradeDirection.LongCE,
+                EntryPrice = 200m,
+                InitialQuantity = 100,
+                RemainingQuantity = 100,
+                LotSize = 50,
+                MaxRiskInr = 6_000m,
+                IsClosed = false,
+                OpenedAtUtc = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Open risk = 6k, cap = 10k -> 4k remaining risk allowed, 5k rejected
+        Assert.True(await service.CanOpenPositionAsync(portfolio.PortfolioId, "default", 4_000m));
+        Assert.False(await service.CanOpenPositionAsync(portfolio.PortfolioId, "default", 5_000m));
+
+        var summary = await service.GetSummaryAsync(portfolio.PortfolioId, "default");
+        Assert.Equal(20_000m, summary.OpenExposureInr);
+        Assert.Equal(30_000m, summary.AvailableBuyingPowerInr);
+    }
+
+    private static (PortfolioService Service, IDbContextFactory<TradingDbContext> Factory) CreatePortfolioService(
+        string dbName, DateTime now, decimal capitalInr)
+    {
+        var options = new DbContextOptionsBuilder<TradingDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .Options;
+        var factory = new InMemoryTradingDbContextFactory(options);
+        var clock = Substitute.For<IClock>();
+        clock.UtcNow.Returns(now);
+        var service = new PortfolioService(
+            factory,
+            Substitute.For<IPositionRepository>(),
+            Substitute.For<IRedisStateService>(),
+            clock,
+            Options.Create(new RiskOptions { CapitalInr = capitalInr }));
+        return (service, factory);
+    }
+
+    private sealed class InMemoryTradingDbContextFactory(DbContextOptions<TradingDbContext> options) : IDbContextFactory<TradingDbContext>
+    {
+        public TradingDbContext CreateDbContext() => new(options);
     }
 }

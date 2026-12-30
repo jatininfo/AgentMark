@@ -45,6 +45,26 @@ export interface PortfolioLedgerEntry {
   createdBy: string;
 }
 
+export interface PortfolioPositionItem {
+  positionId: string;
+  proposalId: string;
+  portfolioId?: string | null;
+  underlying: string;
+  tradingSymbol: string;
+  direction: string;
+  entryPrice: number;
+  exitPrice?: number | null;
+  initialQuantity: number;
+  remainingQuantity: number;
+  isClosed: boolean;
+  realizedPnlInr: number;
+  strategyName?: string;
+  executionMode?: string;
+  exitReason?: string | null;
+  openedAtUtc: string;
+  closedAtUtc?: string | null;
+}
+
 export interface OverviewResponse {
   executionMode: string;
   isSystemHalted: boolean;

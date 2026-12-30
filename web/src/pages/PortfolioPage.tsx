@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { Portfolio, PortfolioLedgerEntry, PortfolioSummary } from '../types';
+import type { OrderAuditItem, Portfolio, PortfolioLedgerEntry, PortfolioPositionItem, PortfolioSummary } from '../types';
 import { formatInr, formatIstDateTime } from '../lib/format';
 
 interface Props {
@@ -7,6 +7,8 @@ interface Props {
   selectedId: string | null;
   summary?: PortfolioSummary;
   ledger: PortfolioLedgerEntry[];
+  positions: PortfolioPositionItem[];
+  orders: OrderAuditItem[];
   busyAction: string | null;
   onSelect: (id: string) => void;
   onCreate: (name: string, type: string) => void;
@@ -20,7 +22,7 @@ const TYPE_LABELS: Record<number, string> = { 0: 'Virtual', 1: 'Real' };
 const LEDGER_LABELS: Record<number, string> = { 0: 'Deposit', 1: 'Withdrawal', 2: 'RealizedPnl', 3: 'FeeAdjustment' };
 
 export const PortfolioPage: React.FC<Props> = ({
-  portfolios, selectedId, summary, ledger, busyAction, onSelect, onCreate, onCashMovement, onRiskLimit,
+  portfolios, selectedId, summary, ledger, positions, orders, busyAction, onSelect, onCreate, onCashMovement, onRiskLimit,
 }) => {
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState('Virtual');
@@ -73,6 +75,12 @@ export const PortfolioPage: React.FC<Props> = ({
         </div>
         <div className="card"><div className="card-header"><h2 className="card-title">Funding Ledger</h2></div>
           {ledger.length === 0 ? <div className="empty-state">No ledger entries yet.</div> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Time</th><th>Type</th><th>Amount</th><th>Balance</th><th>Reference</th><th>Notes</th></tr></thead><tbody>{ledger.map(entry => <tr key={entry.entryId}><td>{formatIstDateTime(entry.createdAtUtc)}</td><td><span className="badge">{enumText(entry.entryType, LEDGER_LABELS)}</span></td><td className={`mono ${entry.amountInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(entry.amountInr, true)}</td><td className="mono">{formatInr(entry.balanceAfterInr)}</td><td>{entry.reference}</td><td>{entry.notes ?? '—'}</td></tr>)}</tbody></table></div>}
+        </div>
+        <div className="card"><div className="card-header"><h2 className="card-title">Portfolio Positions ({positions.length})</h2></div>
+          {positions.length === 0 ? <div className="empty-state">No positions recorded for this portfolio yet.</div> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Opened</th><th>Symbol</th><th>Dir</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Status</th><th>Realized P&L</th><th>Strategy</th></tr></thead><tbody>{positions.map(pos => <tr key={pos.positionId}><td>{formatIstDateTime(pos.openedAtUtc)}</td><td className="mono">{pos.tradingSymbol}</td><td><span className="badge">{pos.direction}</span></td><td className="mono">{pos.isClosed ? pos.initialQuantity : `${pos.remainingQuantity}/${pos.initialQuantity}`}</td><td className="mono">{pos.entryPrice.toFixed(2)}</td><td className="mono">{pos.exitPrice != null ? pos.exitPrice.toFixed(2) : '—'}</td><td><span className={`badge ${pos.isClosed ? '' : 'badge-ok'}`}>{pos.isClosed ? (pos.exitReason ?? 'Closed') : 'Open'}</span></td><td className={`mono ${pos.realizedPnlInr >= 0 ? 'pos' : 'neg'}`}>{formatInr(pos.realizedPnlInr, true)}</td><td>{pos.strategyName ?? '—'}</td></tr>)}</tbody></table></div>}
+        </div>
+        <div className="card"><div className="card-header"><h2 className="card-title">Portfolio Orders ({orders.length})</h2></div>
+          {orders.length === 0 ? <div className="empty-state">No orders recorded for this portfolio yet.</div> : <div style={{ overflowX: 'auto' }}><table><thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Req Price</th><th>Fill Price</th><th>Status</th><th>Mode</th></tr></thead><tbody>{orders.map(ord => <tr key={ord.auditId}><td>{formatIstDateTime(ord.createdAtUtc)}</td><td className="mono">{ord.tradingSymbol}</td><td><span className="badge">{ord.side}</span></td><td>{ord.orderType}</td><td className="mono">{ord.quantity}</td><td className="mono">{ord.requestedPrice.toFixed(2)}</td><td className="mono">{ord.fillPrice != null ? ord.fillPrice.toFixed(2) : '—'}</td><td><span className="badge">{ord.status}</span></td><td>{ord.executionMode}</td></tr>)}</tbody></table></div>}
         </div>
       </> : <div className="card empty-state">Select or create a portfolio to view its capital, risk, and ledger.</div>}
     </div>

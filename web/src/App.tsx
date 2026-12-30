@@ -33,10 +33,12 @@ import type {
   FundsResponse,
   HealthResponse,
   OptionChainResponse,
+  OrderAuditItem,
   OrdersResponse,
   OverviewResponse,
   Portfolio,
   PortfolioLedgerEntry,
+  PortfolioPositionItem,
   PortfolioSummary,
   PerformanceResponse,
   PositionsResponse,
@@ -259,6 +261,16 @@ export function App() {
   const portfolioLedgerQuery = useQuery({
     queryKey: ['portfolio-ledger', selectedPortfolioId],
     queryFn: () => api.get<{ items: PortfolioLedgerEntry[] }>(`/api/v1/portfolios/${selectedPortfolioId}/ledger?limit=100`),
+    enabled: canRead && tab === 'portfolio' && selectedPortfolioId !== null,
+  });
+  const portfolioPositionsQuery = useQuery({
+    queryKey: ['portfolio-positions', selectedPortfolioId],
+    queryFn: () => api.get<{ items: PortfolioPositionItem[] }>(`/api/v1/portfolios/${selectedPortfolioId}/positions?limit=100`),
+    enabled: canRead && tab === 'portfolio' && selectedPortfolioId !== null,
+  });
+  const portfolioOrdersQuery = useQuery({
+    queryKey: ['portfolio-orders', selectedPortfolioId],
+    queryFn: () => api.get<{ items: OrderAuditItem[] }>(`/api/v1/portfolios/${selectedPortfolioId}/orders?limit=100`),
     enabled: canRead && tab === 'portfolio' && selectedPortfolioId !== null,
   });
 
@@ -956,6 +968,8 @@ export function App() {
               selectedId={selectedPortfolioId}
               summary={portfolioSummaryQuery.data}
               ledger={portfolioLedgerQuery.data?.items ?? []}
+              positions={portfolioPositionsQuery.data?.items ?? []}
+              orders={portfolioOrdersQuery.data?.items ?? []}
               busyAction={busyAction}
               onSelect={handlePortfolioSelect}
               onCreate={handlePortfolioCreate}

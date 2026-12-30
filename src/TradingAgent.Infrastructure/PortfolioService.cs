@@ -119,6 +119,7 @@ public sealed class PortfolioService : IPortfolioService
 
     public async Task<Portfolio> SelectAsync(Guid portfolioId, string ownerKey, CancellationToken ct = default)
     {
+        await EnsureSchemaInitializedAsync(ct);
         var normalizedOwner = PortfolioValidation.NormalizeOwnerKey(ownerKey);
         await using var db = await _factory.CreateDbContextAsync(ct);
         var target = await db.Portfolios.FirstOrDefaultAsync(
@@ -139,6 +140,7 @@ public sealed class PortfolioService : IPortfolioService
 
     public async Task<Portfolio> GetExecutionPortfolioAsync(string ownerKey, ExecutionMode executionMode, CancellationToken ct = default)
     {
+        await EnsureSchemaInitializedAsync(ct);
         var type = executionMode == ExecutionMode.Live ? PortfolioType.Real : PortfolioType.Virtual;
         var key = SelectionKey(ownerKey, type);
         if (_selected.TryGetValue(key, out var selectedId))
@@ -208,6 +210,7 @@ public sealed class PortfolioService : IPortfolioService
 
     public async Task<PortfolioSummary> GetSummaryAsync(Guid portfolioId, string ownerKey, CancellationToken ct = default)
     {
+        await EnsureSchemaInitializedAsync(ct);
         var portfolio = await GetOwnedEntityAsync(portfolioId, ownerKey, ct)
             ?? throw new KeyNotFoundException("Portfolio was not found.");
 
@@ -257,6 +260,7 @@ public sealed class PortfolioService : IPortfolioService
 
     public async Task<IReadOnlyList<PortfolioLedgerEntry>> GetLedgerAsync(Guid portfolioId, string ownerKey, int limit = 100, CancellationToken ct = default)
     {
+        await EnsureSchemaInitializedAsync(ct);
         _ = await GetOwnedEntityAsync(portfolioId, ownerKey, ct)
             ?? throw new KeyNotFoundException("Portfolio was not found.");
         await using var db = await _factory.CreateDbContextAsync(ct);
@@ -271,6 +275,7 @@ public sealed class PortfolioService : IPortfolioService
     public async Task<Portfolio> SetRiskLimitAsync(Guid portfolioId, string ownerKey, PortfolioRiskLimitRequest request, CancellationToken ct = default)
     {
         if (request.MaxRiskInr < 0m) throw new ArgumentException("Portfolio risk limit cannot be negative.", nameof(request));
+        await EnsureSchemaInitializedAsync(ct);
         await using var db = await _factory.CreateDbContextAsync(ct);
         var entity = await db.Portfolios.FirstOrDefaultAsync(
             x => x.PortfolioId == portfolioId && x.OwnerKey == PortfolioValidation.NormalizeOwnerKey(ownerKey), ct)
@@ -283,6 +288,7 @@ public sealed class PortfolioService : IPortfolioService
     public async Task<bool> CanOpenPositionAsync(Guid portfolioId, string ownerKey, decimal requiredRiskInr, CancellationToken ct = default)
     {
         if (requiredRiskInr < 0m) return false;
+        await EnsureSchemaInitializedAsync(ct);
         var portfolio = await GetOwnedEntityAsync(portfolioId, ownerKey, ct);
         if (portfolio is null || portfolio.Status != PortfolioStatus.Active) return false;
 
@@ -309,6 +315,7 @@ public sealed class PortfolioService : IPortfolioService
     {
         var amountError = PortfolioValidation.ValidateFundingAmount(request.AmountInr);
         if (amountError.Length > 0) throw new ArgumentException(amountError, nameof(request));
+        await EnsureSchemaInitializedAsync(ct);
 
         var gate = _cashLocks.GetOrAdd(portfolioId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);

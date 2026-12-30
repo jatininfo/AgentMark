@@ -32,7 +32,7 @@ public static class PortfolioSchemaBootstrapper
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "PortfolioId" uuid NULL;
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "OwnerKey" varchar(200) NOT NULL DEFAULT 'default';
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "Name" varchar(100) NOT NULL DEFAULT '';
-            ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "Type" varchar(16) NOT NULL DEFAULT 'Paper';
+            ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "Type" varchar(16) NOT NULL DEFAULT 'Virtual';
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "Status" varchar(16) NOT NULL DEFAULT 'Active';
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "CreatedAtUtc" timestamp with time zone NOT NULL DEFAULT now();
             ALTER TABLE IF EXISTS portfolios ADD COLUMN IF NOT EXISTS "ArchivedAtUtc" timestamp with time zone NULL;
@@ -66,8 +66,9 @@ public static class PortfolioSchemaBootstrapper
                 col_name text;
             BEGIN
                 IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'portfolios' AND column_name = 'owner_key') THEN
-                    EXECUTE 'UPDATE portfolios SET "PortfolioId" = COALESCE("PortfolioId", portfolio_id), "OwnerKey" = COALESCE(NULLIF("OwnerKey", ''default''), owner_key, ''default''), "Name" = COALESCE(NULLIF("Name", ''''), name, ''''), "Type" = COALESCE("Type", type, ''Virtual''), "Status" = COALESCE("Status", status, ''Active''), "CreatedAtUtc" = COALESCE("CreatedAtUtc", created_at_utc, now()), "ArchivedAtUtc" = COALESCE("ArchivedAtUtc", archived_at_utc), "MaxRiskInr" = COALESCE("MaxRiskInr", max_risk_inr, 0)';
+                    EXECUTE 'UPDATE portfolios SET "PortfolioId" = COALESCE("PortfolioId", portfolio_id), "OwnerKey" = COALESCE(NULLIF("OwnerKey", ''default''), owner_key, ''default''), "Name" = COALESCE(NULLIF("Name", ''''), name, ''''), "Type" = CASE WHEN "Type" IN (''Virtual'', ''Real'') THEN "Type" ELSE COALESCE(NULLIF(type, ''Paper''), ''Virtual'') END, "Status" = COALESCE("Status", status, ''Active''), "CreatedAtUtc" = COALESCE("CreatedAtUtc", created_at_utc, now()), "ArchivedAtUtc" = COALESCE("ArchivedAtUtc", archived_at_utc), "MaxRiskInr" = COALESCE("MaxRiskInr", max_risk_inr, 0)';
                 END IF;
+                UPDATE portfolios SET "Type" = 'Virtual' WHERE "Type" NOT IN ('Virtual', 'Real');
                 FOR col_name IN
                     SELECT column_name FROM information_schema.columns
                     WHERE table_name = 'portfolios'

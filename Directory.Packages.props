@@ -15,6 +15,7 @@
     <!-- Persistence & Cache -->
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.11" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.11" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.InMemory" Version="8.0.11" />
     <PackageVersion Include="StackExchange.Redis" Version="2.8.24" />
 
     <!-- Hosting / Resilience / Options / Logging -->
