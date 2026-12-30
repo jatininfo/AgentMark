@@ -282,4 +282,44 @@ public sealed class ExecutionSettingsAndAutoTradeTests
             Arg.Is<PositionState>(p => p.TradingSymbol == "TCS" && p.StrategyName == "ORB_SCAN" && p.ExecutionMode == "PAPER"),
             Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task ExecuteConfirmedCandidatesAsync_WatchCandidateWithValidPrices_QueuesHitlApproval()
+    {
+        var settingsSvc = new ExecutionSettingsService(
+            Options.Create(new TradingOptions { ExecutionMode = ExecutionMode.Paper, AutoExecuteInPaperMode = true, AutoExecuteScannerSignals = true }),
+            FixedClock(), NullLogger<ExecutionSettingsService>.Instance);
+
+        var adapter = Substitute.For<IExecutionAdapter>();
+        var proposalRepo = Substitute.For<ITradeProposalRepository>();
+        proposalRepo.GetRecentAsync(Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<TradeProposal>());
+        var telegram = Substitute.For<ITelegramHitlService>();
+        telegram.SendTradeProposalAsync(Arg.Any<TradeProposal>(), Arg.Any<decimal>(), Arg.Any<decimal>(), Arg.Any<CancellationToken>()).Returns(99L);
+        var realtime = Substitute.For<IMarketRealtimePublisher>();
+        var monitor = Substitute.For<IPositionMonitor>();
+        monitor.OpenPositions.Returns(Array.Empty<PositionState>());
+
+        var executor = new ScannerSignalExecutor(
+            settingsSvc, adapter, Substitute.For<IPreTradeRiskGate>(), monitor,
+            proposalRepo, Substitute.For<IOrderAuditRepository>(), Substitute.For<IRedisStateService>(),
+            Substitute.For<IDhanScripMasterService>(), telegram,
+            Options.Create(new RiskOptions { CapitalInr = 200_000m, MaxRiskPerTradePct = 0.015m, MaxOpenPositions = 5 }),
+            FixedClock(), NullLogger<ScannerSignalExecutor>.Instance, realtime: realtime);
+
+        var now = new DateTimeOffset(FixedUtc, TimeSpan.Zero);
+        var watchCandidate = new ScannerCandidateResult(
+            Guid.NewGuid(), "HDFCBANK", "HDFCBANK", "LONG", 1650m, 1645m, 1655m, 1620m, 1710m, null, 2.0m,
+            new SetupScore(74, 0, 50, 72, 72, 72, 85, 0, 76, 74, "52W Recovery"),
+            null, CandidateLifecycleStage.Discovery, "WATCH",
+            "52W recovery", [], [], [], "NSE_MCP_BHAVCOPY", DataQualityStatus.Provisional, now);
+        var run = new ScannerRunRecord(Guid.NewGuid(), "RECOVERY_52W", "52W Recovery", new DateOnly(2026, 12, 29),
+            "1.0", "v1", ScannerRunStatus.Partial, 1, 0, now, now, "manual", "t1", [], [watchCandidate]);
+
+        var count = await executor.ExecuteConfirmedCandidatesAsync(run);
+
+        Assert.Equal(1, count);
+        await adapter.DidNotReceive().PlaceOrderAsync(Arg.Any<OrderRequest>(), Arg.Any<CancellationToken>());
+        await telegram.Received(1).SendTradeProposalAsync(Arg.Is<TradeProposal>(p => p.Contract.TradingSymbol == "HDFCBANK"), 0m, 0m, Arg.Any<CancellationToken>());
+        await realtime.Received(1).PublishAsync("Proposals", "ProposalChanged", Arg.Any<object>(), Arg.Any<CancellationToken>());
+    }
 }

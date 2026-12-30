@@ -87,14 +87,33 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                                 && ((cfg.ExecutionMode == ExecutionMode.Paper && cfg.AutoExecuteInPaperMode)
                                     || (cfg.ExecutionMode == ExecutionMode.Live && cfg.AutoExecuteInLiveMode));
 
-        var actionable = run.Candidates
+        var confirmed = run.Candidates
             .Where(c => c.TradeDecision.Equals("CONFIRMED_TRADE_CANDIDATE", StringComparison.OrdinalIgnoreCase)
                         && c.ReferencePrice is > 0m
                         && c.StopLoss is > 0m
-                        && c.Target1 is > 0m)
+                        && c.Target1 is > 0m
+                        && c.ReferencePrice != c.StopLoss)
+            .OrderByDescending(c => c.Score.CombinedScore)
             .ToList();
 
-        if (actionable.Count == 0) return 0;
+        var watchActionable = run.Candidates
+            .Where(c => c.TradeDecision.Equals("WATCH", StringComparison.OrdinalIgnoreCase)
+                        && c.ReferencePrice is > 0m
+                        && c.StopLoss is > 0m
+                        && c.Target1 is > 0m
+                        && c.ReferencePrice != c.StopLoss)
+            .OrderByDescending(c => c.Score.CombinedScore)
+            .Take(3)
+            .ToList();
+
+        var actionable = confirmed.Concat(watchActionable).ToList();
+
+        if (actionable.Count == 0)
+        {
+            _logger.LogDebug("Scanner {ScannerId} had {Total} candidates but none had valid Entry/SL/Target1 for trade proposal.",
+                run.ScannerId, run.CandidatesFound);
+            return 0;
+        }
 
         await _slotLock.WaitAsync(ct);
         try
@@ -138,7 +157,9 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
 
                 try
                 {
-                    var res = await ProcessCandidateAsync(run.ScannerId, c, cfg, portfolioId, shouldAutoExecute, activePendingSymbols, nowUtc, todayIst, ct);
+                    var isConfirmed = c.TradeDecision.Equals("CONFIRMED_TRADE_CANDIDATE", StringComparison.OrdinalIgnoreCase);
+                    var autoExecuteThis = shouldAutoExecute && isConfirmed;
+                    var res = await ProcessCandidateAsync(run.ScannerId, c, cfg, portfolioId, autoExecuteThis, activePendingSymbols, nowUtc, todayIst, ct);
                     if (res.Succeeded)
                     {
                         processed++;
