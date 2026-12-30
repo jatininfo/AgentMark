@@ -363,14 +363,30 @@ var app = builder.Build();
 
 app.UseCors("DashboardCors");
 
-// Wire live tick listeners (Redis LTP cache + AdaptivePositionMonitor).
+// Wire live tick listeners (Redis LTP cache + AdaptivePositionMonitor + throttled MarketMap SignalR push).
 var pipeline = app.Services.GetRequiredService<MarketDataPipeline>();
 var redisState = app.Services.GetRequiredService<IRedisStateService>();
 var positionMonitor = app.Services.GetRequiredService<IPositionMonitor>();
+var realtimePub = app.Services.GetService<IMarketRealtimePublisher>();
+var lastQuotePushMs = new System.Collections.Concurrent.ConcurrentDictionary<string, long>(StringComparer.Ordinal);
 pipeline.RegisterTickListener(async (tick, ct) =>
 {
     await redisState.SetLtpAsync(tick.SecurityId, tick.Ltp, ct);
     await positionMonitor.OnOptionTickAsync(tick, ct);
+    if (realtimePub is not null && tick.Ltp > 0m)
+    {
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var prevMs = lastQuotePushMs.GetOrAdd(tick.SecurityId, 0L);
+        if (nowMs - prevMs >= 250 && lastQuotePushMs.TryUpdate(tick.SecurityId, nowMs, prevMs))
+        {
+            _ = realtimePub.PublishAsync("MarketMap", "QuoteUpdated", new
+            {
+                securityId = tick.SecurityId,
+                ltp = tick.Ltp,
+                utc = tick.LastTradedTimeUtc
+            }, CancellationToken.None);
+        }
+    }
 });
 
 // Ensure PostgreSQL schema exists when AutoMigrateDatabase is enabled (idempotent for existing volumes).

@@ -141,4 +141,12 @@ public interface IUniversalRepository
 
     Task SaveBacktestRunAsync(BacktestRunSummary summary, CancellationToken ct = default);
     Task<IReadOnlyList<BacktestRunSummary>> GetBacktestRunsAsync(int limit = 30, CancellationToken ct = default);
+
+    Task<IReadOnlyList<MarketBasketDto>> GetBasketsAsync(CancellationToken ct = default);
+    Task<MarketBasketDto?> GetBasketByIdAsync(Guid basketId, CancellationToken ct = default);
+    Task<MarketBasketDto> CreateBasketAsync(string name, string description, CancellationToken ct = default);
+    Task<MarketBasketDto?> UpdateBasketAsync(Guid basketId, string name, string description, CancellationToken ct = default);
+    Task<bool> DeleteBasketAsync(Guid basketId, CancellationToken ct = default);
+    Task<MarketBasketItemDto?> AddBasketItemAsync(Guid basketId, string symbol, string securityId, string exchangeSegment, string displayName, CancellationToken ct = default);
+    Task<bool> DeleteBasketItemAsync(Guid basketId, Guid itemId, CancellationToken ct = default);
 }

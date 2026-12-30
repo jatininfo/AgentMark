@@ -144,6 +144,7 @@ export function App() {
   const [perfStrategy, setPerfStrategy] = useState<string>('all');
   const [perfMode, setPerfMode] = useState<string>('all');
   const [marketMapBasket, setMarketMapBasket] = useState<string>('NIFTY50');
+  const [liveQuotes, setLiveQuotes] = useState<Record<string, { ltp: number; utc: string }>>({});
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [sseState, setSseState] = useState<'connecting' | 'live' | 'fallback'>('connecting');
@@ -503,6 +504,14 @@ export function App() {
     conn.on('ProposalChanged', () => {
       queryClient.invalidateQueries({ queryKey: ['proposals'] });
       queryClient.invalidateQueries({ queryKey: ['overview'] });
+    });
+    conn.on('QuoteUpdated', (payload: { securityId?: string; ltp?: number; utc?: string }) => {
+      if (payload?.securityId && typeof payload.ltp === 'number' && payload.ltp > 0) {
+        setLiveQuotes((prev) => ({
+          ...prev,
+          [payload.securityId!]: { ltp: payload.ltp!, utc: payload.utc ?? new Date().toISOString() },
+        }));
+      }
     });
 
     conn.start()
@@ -1028,9 +1037,11 @@ export function App() {
           {tab === 'ume-market-map' && (
             <MarketMapPage
               data={marketMapQuery.data}
+              liveQuotes={liveQuotes}
               selectedBasket={marketMapBasket}
               onSelectBasket={setMarketMapBasket}
               onRefresh={() => marketMapQuery.refetch()}
+              onToast={pushToast}
               isFetching={marketMapQuery.isFetching}
               nowMs={nowMs}
             />

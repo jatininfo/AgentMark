@@ -401,3 +401,20 @@ public sealed record BacktestRunSummary(
     decimal CostPerLotInr,
     string Assumptions,
     DateTimeOffset ExecutedAtUtc);
+
+public sealed record MarketBasketItemDto(
+    Guid ItemId,
+    Guid BasketId,
+    string Symbol,
+    string SecurityId,
+    string ExchangeSegment,
+    string DisplayName,
+    DateTimeOffset AddedAtUtc);
+
+public sealed record MarketBasketDto(
+    Guid BasketId,
+    string Name,
+    string Description,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset UpdatedAtUtc,
+    IReadOnlyList<MarketBasketItemDto> Items);

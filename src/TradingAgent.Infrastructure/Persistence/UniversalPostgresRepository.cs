@@ -273,6 +273,25 @@ public static class UniversalSchemaBootstrapper
                 executed_at_utc timestamptz NOT NULL
             );
             CREATE INDEX IF NOT EXISTS ix_ume_bt_time ON ume_backtest_runs (executed_at_utc DESC);
+
+            CREATE TABLE IF NOT EXISTS ume_baskets (
+                basket_id uuid PRIMARY KEY,
+                name varchar(128) NOT NULL,
+                description text NOT NULL,
+                created_at_utc timestamptz NOT NULL,
+                updated_at_utc timestamptz NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ume_basket_items (
+                item_id uuid PRIMARY KEY,
+                basket_id uuid NOT NULL REFERENCES ume_baskets(basket_id) ON DELETE CASCADE,
+                symbol varchar(64) NOT NULL,
+                security_id varchar(64) NOT NULL,
+                exchange_segment varchar(32) NOT NULL,
+                display_name varchar(128) NOT NULL,
+                added_at_utc timestamptz NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_ume_basket_items_unique ON ume_basket_items (basket_id, symbol);
             """;
 
         await db.Database.ExecuteSqlRawAsync(sql, ct);
@@ -693,5 +712,133 @@ public sealed class PostgresUniversalRepository : IUniversalRepository
             if (x is not null) list.Add(x);
         }
         return list;
+    }
+
+    public async Task<IReadOnlyList<MarketBasketDto>> GetBasketsAsync(CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var conn = db.Database.GetDbConnection();
+        if (conn.State != System.Data.ConnectionState.Open) await conn.OpenAsync(ct);
+
+        var itemsByBasket = new Dictionary<Guid, List<MarketBasketItemDto>>();
+        await using (var itemCmd = conn.CreateCommand())
+        {
+            itemCmd.CommandText = "SELECT item_id, basket_id, symbol, security_id, exchange_segment, display_name, added_at_utc FROM ume_basket_items ORDER BY added_at_utc ASC";
+            await using var ir = await itemCmd.ExecuteReaderAsync(ct);
+            while (await ir.ReadAsync(ct))
+            {
+                var item = new MarketBasketItemDto(
+                    ir.GetGuid(0), ir.GetGuid(1), ir.GetString(2), ir.GetString(3),
+                    ir.GetString(4), ir.GetString(5), new DateTimeOffset(ir.GetDateTime(6), TimeSpan.Zero));
+                if (!itemsByBasket.TryGetValue(item.BasketId, out var lst))
+                {
+                    lst = [];
+                    itemsByBasket[item.BasketId] = lst;
+                }
+                lst.Add(item);
+            }
+        }
+
+        var baskets = new List<MarketBasketDto>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT basket_id, name, description, created_at_utc, updated_at_utc FROM ume_baskets ORDER BY updated_at_utc DESC, name ASC";
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                var id = r.GetGuid(0);
+                baskets.Add(new MarketBasketDto(
+                    id, r.GetString(1), r.GetString(2),
+                    new DateTimeOffset(r.GetDateTime(3), TimeSpan.Zero),
+                    new DateTimeOffset(r.GetDateTime(4), TimeSpan.Zero),
+                    itemsByBasket.TryGetValue(id, out var items) ? items : []));
+            }
+        }
+
+        return baskets;
+    }
+
+    public async Task<MarketBasketDto?> GetBasketByIdAsync(Guid basketId, CancellationToken ct = default)
+    {
+        var all = await GetBasketsAsync(ct);
+        return all.FirstOrDefault(b => b.BasketId == basketId);
+    }
+
+    public async Task<MarketBasketDto> CreateBasketAsync(string name, string description, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var id = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var cleanName = string.IsNullOrWhiteSpace(name) ? "My Basket" : name.Trim();
+        var cleanDesc = description?.Trim() ?? string.Empty;
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO ume_baskets (basket_id, name, description, created_at_utc, updated_at_utc)
+            VALUES ({id}, {cleanName}, {cleanDesc}, {now.UtcDateTime}, {now.UtcDateTime});
+            """, ct);
+        return new MarketBasketDto(id, cleanName, cleanDesc, now, now, []);
+    }
+
+    public async Task<MarketBasketDto?> UpdateBasketAsync(Guid basketId, string name, string description, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var now = DateTimeOffset.UtcNow;
+        var cleanName = string.IsNullOrWhiteSpace(name) ? "My Basket" : name.Trim();
+        var cleanDesc = description?.Trim() ?? string.Empty;
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE ume_baskets
+            SET name = {cleanName}, description = {cleanDesc}, updated_at_utc = {now.UtcDateTime}
+            WHERE basket_id = {basketId};
+            """, ct);
+        if (rows == 0) return null;
+        return await GetBasketByIdAsync(basketId, ct);
+    }
+
+    public async Task<bool> DeleteBasketAsync(Guid basketId, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM ume_baskets WHERE basket_id = {basketId};", ct);
+        return rows > 0;
+    }
+
+    public async Task<MarketBasketItemDto?> AddBasketItemAsync(
+        Guid basketId,
+        string symbol,
+        string securityId,
+        string exchangeSegment,
+        string displayName,
+        CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var cleanSymbol = symbol.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(cleanSymbol)) return null;
+
+        var now = DateTimeOffset.UtcNow;
+        var itemId = Guid.NewGuid();
+        var cleanSecId = string.IsNullOrWhiteSpace(securityId) ? cleanSymbol : securityId.Trim();
+        var cleanSeg = string.IsNullOrWhiteSpace(exchangeSegment) ? "NSE_EQ" : exchangeSegment.Trim();
+        var cleanDisplay = string.IsNullOrWhiteSpace(displayName) ? cleanSymbol : displayName.Trim();
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO ume_basket_items (item_id, basket_id, symbol, security_id, exchange_segment, display_name, added_at_utc)
+            VALUES ({itemId}, {basketId}, {cleanSymbol}, {cleanSecId}, {cleanSeg}, {cleanDisplay}, {now.UtcDateTime})
+            ON CONFLICT (basket_id, symbol) DO UPDATE
+            SET security_id = EXCLUDED.security_id,
+                exchange_segment = EXCLUDED.exchange_segment,
+                display_name = EXCLUDED.display_name;
+            UPDATE ume_baskets SET updated_at_utc = {now.UtcDateTime} WHERE basket_id = {basketId};
+            """, ct);
+
+        return new MarketBasketItemDto(itemId, basketId, cleanSymbol, cleanSecId, cleanSeg, cleanDisplay, now);
+    }
+
+    public async Task<bool> DeleteBasketItemAsync(Guid basketId, Guid itemId, CancellationToken ct = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        var now = DateTimeOffset.UtcNow;
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            DELETE FROM ume_basket_items WHERE basket_id = {basketId} AND item_id = {itemId};
+            UPDATE ume_baskets SET updated_at_utc = {now.UtcDateTime} WHERE basket_id = {basketId};
+            """, ct);
+        return rows > 0;
     }
 }

@@ -23,6 +23,32 @@ public sealed record RiskCalcRequest(decimal EntryPremium, decimal? StopPoints, 
 public static class UniversalEngineEndpoints
 {
     private static readonly ConcurrentDictionary<string, (DateTime ExpiresUtc, List<(DateTimeOffset t, decimal p)> Points)> _sparklineCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> _subscribedSecurityIds = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] Nifty50Symbols =
+    [
+        "ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK",
+        "BAJAJ-AUTO", "BAJFINANCE", "BAJAJFINSV", "BEL", "BHARTIARTL",
+        "BPCL", "BRITANNIA", "CIPLA", "COALINDIA", "DRREDDY",
+        "EICHERMOT", "GRASIM", "HCLTECH", "HDFCBANK", "HDFCLIFE",
+        "HEROMOTOCO", "HINDALCO", "HINDUNILVR", "ICICIBANK", "INDUSINDBK",
+        "INFY", "ITC", "JSWSTEEL", "KOTAKBANK", "LT",
+        "M&M", "MARUTI", "NESTLEIND", "NTPC", "ONGC",
+        "POWERGRID", "RELIANCE", "SBILIFE", "SBIN", "SHRIRAMFIN",
+        "SUNPHARMA", "TATACONSUM", "TATAMOTORS", "TATASTEEL", "TCS",
+        "TECHM", "TITAN", "TRENT", "ULTRACEMCO", "WIPRO"
+    ];
+
+    private static readonly string[] BankNiftySymbols =
+    [
+        "HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK",
+        "BANKBARODA", "PNB", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "CANBK"
+    ];
+
+    private static readonly string[] NiftyItSymbols =
+    [
+        "TCS", "INFY", "WIPRO", "HCLTECH", "TECHM", "LTIM", "PERSISTENT", "COFORGE", "MPHASIS", "LTTS"
+    ];
 
     public static WebApplication MapUniversalEngineEndpoints(this WebApplication app)
     {
@@ -92,25 +118,44 @@ public static class UniversalEngineEndpoints
             IRedisStateService redis,
             INseMcpClient nseMcp,
             IScannerDataAccessor data,
+            IMarketFeedSubscriptionManager subscriptionManager,
             IClock clock,
             CancellationToken ct) =>
         {
             var nowUtc = clock.UtcNow;
+            var userBaskets = await repo.GetBasketsAsync(ct);
             var watchlists = await repo.GetWatchlistsAsync(ct);
+
+            var niftyPool = Nifty50Symbols.Concat(uOpt.Value.DefaultEquityUniverse)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
             var basketOptions = new List<object>
             {
-                new { id = "NIFTY50", label = "NIFTY 50 / Equity Universe", count = uOpt.Value.DefaultEquityUniverse.Length },
-                new { id = "BANKNIFTY", label = "BANK NIFTY Constituents", count = 12 },
-                new { id = "STOCK_BASKET", label = "Configured Stock Basket", count = tOpt.Value.StockBasketSymbols.Length }
+                new { id = "NIFTY50", label = "NIFTY 50 (Predefined)", count = niftyPool.Length, kind = "predefined" },
+                new { id = "BANKNIFTY", label = "BANK NIFTY (Predefined)", count = BankNiftySymbols.Length, kind = "predefined" },
+                new { id = "NIFTYIT", label = "NIFTY IT (Predefined)", count = NiftyItSymbols.Length, kind = "predefined" },
+                new { id = "STOCK_BASKET", label = "Configured Stock Basket", count = tOpt.Value.StockBasketSymbols.Length, kind = "predefined" }
             };
+            foreach (var b in userBaskets)
+            {
+                basketOptions.Add(new { id = $"BASKET:{b.BasketId}", label = $"Basket: {b.Name}", basketId = (Guid?)b.BasketId, count = b.Items.Count, kind = "user" });
+            }
             foreach (var wl in watchlists)
             {
-                basketOptions.Add(new { id = $"WATCHLIST:{wl.WatchlistId}", label = $"Watchlist: {wl.Name}", watchlistId = (Guid?)wl.WatchlistId, count = wl.ItemCount });
+                basketOptions.Add(new { id = $"WATCHLIST:{wl.WatchlistId}", label = $"Watchlist: {wl.Name}", watchlistId = (Guid?)wl.WatchlistId, count = wl.ItemCount, kind = "watchlist" });
             }
 
             var selectedKey = string.IsNullOrWhiteSpace(basket) ? "NIFTY50" : basket.Trim();
             Guid? resolvedWlId = watchlistId;
-            if (selectedKey.StartsWith("WATCHLIST:", StringComparison.OrdinalIgnoreCase) &&
+            Guid? resolvedBasketId = null;
+
+            if (selectedKey.StartsWith("BASKET:", StringComparison.OrdinalIgnoreCase) &&
+                Guid.TryParse(selectedKey["BASKET:".Length..], out var parsedBasket))
+            {
+                resolvedBasketId = parsedBasket;
+                selectedKey = "BASKET";
+            }
+            else if (selectedKey.StartsWith("WATCHLIST:", StringComparison.OrdinalIgnoreCase) &&
                 Guid.TryParse(selectedKey["WATCHLIST:".Length..], out var parsedWl))
             {
                 resolvedWlId = parsedWl;
@@ -120,11 +165,20 @@ public static class UniversalEngineEndpoints
             string[] symbols;
             if (selectedKey.Equals("BANKNIFTY", StringComparison.OrdinalIgnoreCase))
             {
-                symbols = ["HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK", "BANKBARODA", "PNB", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "CANBK"];
+                symbols = BankNiftySymbols;
+            }
+            else if (selectedKey.Equals("NIFTYIT", StringComparison.OrdinalIgnoreCase))
+            {
+                symbols = NiftyItSymbols;
             }
             else if (selectedKey.Equals("STOCK_BASKET", StringComparison.OrdinalIgnoreCase))
             {
                 symbols = tOpt.Value.StockBasketSymbols;
+            }
+            else if (selectedKey.Equals("BASKET", StringComparison.OrdinalIgnoreCase) && resolvedBasketId.HasValue)
+            {
+                var ub = userBaskets.FirstOrDefault(x => x.BasketId == resolvedBasketId.Value);
+                symbols = ub?.Items.Select(i => i.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
             }
             else if (selectedKey.Equals("WATCHLIST", StringComparison.OrdinalIgnoreCase) && resolvedWlId.HasValue)
             {
@@ -134,10 +188,32 @@ public static class UniversalEngineEndpoints
             else
             {
                 selectedKey = "NIFTY50";
-                symbols = uOpt.Value.DefaultEquityUniverse;
+                symbols = niftyPool;
             }
 
             symbols = symbols.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToUpperInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            // Auto-subscribe resolved equity instruments to DhanHQ live WebSocket feed so Redis LTP & SignalR ticks update in real time.
+            var toSubscribe = new List<(DhanExchangeSegment Segment, string SecurityId)>();
+            foreach (var sym in symbols)
+            {
+                var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
+                    i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
+                    && (i.SymbolName.Equals(sym, StringComparison.OrdinalIgnoreCase)
+                        || i.TradingSymbol.Equals(sym, StringComparison.OrdinalIgnoreCase)));
+                if (scrip is not null && _subscribedSecurityIds.TryAdd(scrip.SecurityId, 1))
+                {
+                    toSubscribe.Add((DhanExchangeSegment.NseEq, scrip.SecurityId));
+                }
+            }
+            if (toSubscribe.Count > 0)
+            {
+                try
+                {
+                    await subscriptionManager.SubscribeAsync(toSubscribe, requestCode: 17, ct);
+                }
+                catch { /* Non-fatal if WS not connected yet */ }
+            }
 
             var mcpBySymbol = new Dictionary<string, NormalizedQuote>(StringComparer.OrdinalIgnoreCase);
             if (symbols.Length > 0 && nseMcp.IsEnabled)
@@ -238,12 +314,185 @@ public static class UniversalEngineEndpoints
             return Results.Ok(new
             {
                 basket = selectedKey,
+                basketId = resolvedBasketId,
                 watchlistId = resolvedWlId,
                 baskets = basketOptions,
                 items,
                 count = items.Length,
                 generatedAtUtc = nowUtc
             });
+        });
+
+        read.MapGet("/market/symbols/search", (
+            string? q,
+            int? limit,
+            IDhanScripMasterService scripMaster,
+            IOptions<UniversalEngineOptions> uOpt,
+            IOptions<TradingOptions> tOpt) =>
+        {
+            var term = (q ?? string.Empty).Trim();
+            var max = Math.Clamp(limit ?? 15, 1, 50);
+            if (term.Length == 0)
+            {
+                var defaults = Nifty50Symbols.Take(max).Select(s =>
+                {
+                    var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
+                        i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
+                        && (i.SymbolName.Equals(s, StringComparison.OrdinalIgnoreCase) || i.TradingSymbol.Equals(s, StringComparison.OrdinalIgnoreCase)));
+                    return new
+                    {
+                        symbol = s,
+                        tradingSymbol = scrip?.TradingSymbol ?? s,
+                        displayName = scrip?.SymbolName ?? s,
+                        securityId = scrip?.SecurityId ?? s,
+                        exchangeSegment = scrip is not null ? "NSE_EQ" : "NSE_EQ",
+                        lotSize = scrip?.LotSize ?? 1
+                    };
+                }).ToList();
+                return Results.Ok(new { items = defaults, count = defaults.Count });
+            }
+
+            var termUpper = term.ToUpperInvariant();
+            var matches = scripMaster.AllInstruments
+                .Where(i => i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) || i.Segment.Equals("I", StringComparison.OrdinalIgnoreCase))
+                .Where(i => i.SymbolName.Contains(termUpper, StringComparison.OrdinalIgnoreCase)
+                         || i.TradingSymbol.Contains(termUpper, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(i => i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(i => i.TradingSymbol.StartsWith(termUpper, StringComparison.OrdinalIgnoreCase)
+                             || i.SymbolName.StartsWith(termUpper, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(i => i.TradingSymbol.Length)
+                .GroupBy(i => i.TradingSymbol, StringComparer.OrdinalIgnoreCase)
+                .Take(max)
+                .Select(g =>
+                {
+                    var i = g.First();
+                    var sym = string.IsNullOrWhiteSpace(i.TradingSymbol) ? i.SymbolName : i.TradingSymbol;
+                    return new
+                    {
+                        symbol = sym.ToUpperInvariant(),
+                        tradingSymbol = i.TradingSymbol,
+                        displayName = i.SymbolName,
+                        securityId = i.SecurityId,
+                        exchangeSegment = i.Segment.Equals("I", StringComparison.OrdinalIgnoreCase) ? "IDX_I" : "NSE_EQ",
+                        lotSize = i.LotSize
+                    };
+                })
+                .ToList();
+
+            if (matches.Count == 0)
+            {
+                var fallbackPool = Nifty50Symbols
+                    .Concat(BankNiftySymbols)
+                    .Concat(NiftyItSymbols)
+                    .Concat(uOpt.Value.DefaultEquityUniverse)
+                    .Concat(tOpt.Value.StockBasketSymbols)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(s => s.Contains(termUpper, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(s => s.StartsWith(termUpper, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ThenBy(s => s)
+                    .Take(max)
+                    .Select(s => new
+                    {
+                        symbol = s.ToUpperInvariant(),
+                        tradingSymbol = s.ToUpperInvariant(),
+                        displayName = s.ToUpperInvariant(),
+                        securityId = s.ToUpperInvariant(),
+                        exchangeSegment = "NSE_EQ",
+                        lotSize = 1
+                    })
+                    .ToList();
+                return Results.Ok(new { items = fallbackPool, count = fallbackPool.Count });
+            }
+
+            return Results.Ok(new { items = matches, count = matches.Count });
+        });
+
+        read.MapGet("/market/baskets", async (
+            IOptions<UniversalEngineOptions> uOpt,
+            IOptions<TradingOptions> tOpt,
+            IUniversalRepository repo,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var niftyPool = Nifty50Symbols.Concat(uOpt.Value.DefaultEquityUniverse).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var predefined = new[]
+            {
+                new { id = "NIFTY50", name = "NIFTY 50", description = "Predefined NIFTY 50 constituents", symbols = niftyPool },
+                new { id = "BANKNIFTY", name = "BANK NIFTY", description = "Predefined BANK NIFTY banking constituents", symbols = BankNiftySymbols },
+                new { id = "NIFTYIT", name = "NIFTY IT", description = "Predefined NIFTY IT sector constituents", symbols = NiftyItSymbols },
+                new { id = "STOCK_BASKET", name = "Configured Stock Basket", description = "From runtime Trading:StockBasketSymbols", symbols = tOpt.Value.StockBasketSymbols }
+            };
+            var userBaskets = await repo.GetBasketsAsync(ct);
+            return Results.Ok(new { predefined, userBaskets, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapPost("/market/baskets", async (CreateBasketRequest body, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Name))
+                return Results.BadRequest(new { error = "Basket name is required." });
+            var created = await repo.CreateBasketAsync(body.Name, body.Description ?? string.Empty, ct);
+            return Results.Created($"/api/v1/market/baskets/{created.BasketId}", new { basket = created, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapPut("/market/baskets/{basketId:guid}", async (Guid basketId, UpdateBasketRequest body, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Name))
+                return Results.BadRequest(new { error = "Basket name is required." });
+            var updated = await repo.UpdateBasketAsync(basketId, body.Name, body.Description ?? string.Empty, ct);
+            return updated is null ? Results.NotFound(new { error = "Basket not found." }) : Results.Ok(new { basket = updated, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapDelete("/market/baskets/{basketId:guid}", async (Guid basketId, IUniversalRepository repo, IClock clock, CancellationToken ct) =>
+        {
+            var deleted = await repo.DeleteBasketAsync(basketId, ct);
+            return deleted ? Results.Ok(new { deleted = true, basketId, generatedAtUtc = clock.UtcNow }) : Results.NotFound(new { error = "Basket not found." });
+        });
+
+        write.MapPost("/market/baskets/{basketId:guid}/items", async (
+            Guid basketId,
+            AddBasketItemRequest body,
+            IUniversalRepository repo,
+            IDhanScripMasterService scripMaster,
+            IMarketFeedSubscriptionManager subscriptionManager,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Symbol))
+                return Results.BadRequest(new { error = "Symbol is required." });
+
+            var symUpper = body.Symbol.Trim().ToUpperInvariant();
+            var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
+                i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
+                && (i.TradingSymbol.Equals(symUpper, StringComparison.OrdinalIgnoreCase)
+                    || i.SymbolName.Equals(symUpper, StringComparison.OrdinalIgnoreCase)));
+
+            var resolvedSymbol = scrip is not null && !string.IsNullOrWhiteSpace(scrip.TradingSymbol)
+                ? scrip.TradingSymbol.ToUpperInvariant()
+                : symUpper;
+            var secId = !string.IsNullOrWhiteSpace(body.SecurityId) ? body.SecurityId! : (scrip?.SecurityId ?? resolvedSymbol);
+            var seg = !string.IsNullOrWhiteSpace(body.ExchangeSegment) ? body.ExchangeSegment! : "NSE_EQ";
+            var disp = !string.IsNullOrWhiteSpace(body.DisplayName) ? body.DisplayName! : (scrip?.SymbolName ?? resolvedSymbol);
+
+            var added = await repo.AddBasketItemAsync(basketId, resolvedSymbol, secId, seg, disp, ct);
+            if (added is null) return Results.BadRequest(new { error = "Invalid symbol." });
+
+            if (scrip is not null && _subscribedSecurityIds.TryAdd(scrip.SecurityId, 1))
+            {
+                try { await subscriptionManager.SubscribeAsync([(DhanExchangeSegment.NseEq, scrip.SecurityId)], 17, ct); } catch { }
+            }
+
+            return Results.Ok(new { item = added, generatedAtUtc = clock.UtcNow });
+        });
+
+        write.MapDelete("/market/baskets/{basketId:guid}/items/{itemId:guid}", async (
+            Guid basketId,
+            Guid itemId,
+            IUniversalRepository repo,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var deleted = await repo.DeleteBasketItemAsync(basketId, itemId, ct);
+            return deleted ? Results.Ok(new { deleted = true, itemId, generatedAtUtc = clock.UtcNow }) : Results.NotFound(new { error = "Basket item not found." });
         });
 
         read.MapGet("/market/candles/{symbol}", async (string symbol, string? interval, int? days, IScannerDataAccessor data, IClock clock, CancellationToken ct) =>
@@ -766,4 +1015,8 @@ public static class UniversalEngineEndpoints
 }
 
 public sealed record ScannerCandidateTradeRequest(string? ScannerId = null, bool ForceApproval = false);
+public sealed record CreateBasketRequest(string Name, string? Description = null);
+public sealed record UpdateBasketRequest(string Name, string? Description = null);
+public sealed record AddBasketItemRequest(string Symbol, string? SecurityId = null, string? ExchangeSegment = null, string? DisplayName = null);
+
 

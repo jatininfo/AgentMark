@@ -19,7 +19,8 @@ public sealed class MarketHub : Hub
         "Alerts",
         "ProviderHealth",
         "Positions",
-        "Proposals"
+        "Proposals",
+        "MarketMap"
     };
 
     public async Task SubscribeGroup(string groupName)
