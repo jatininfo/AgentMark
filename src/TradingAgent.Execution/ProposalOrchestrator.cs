@@ -301,10 +301,15 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
                 if (!riskResult.Allowed)
                 {
                     await _proposalRepo.UpdateStatusAsync(proposalId, ProposalStatus.AbortedByRiskGate, riskResult.Reason, nowUtc, ct: ct);
+                    if (_realtime is not null)
+                    {
+                        try { await _realtime.PublishAsync("Proposals", "ProposalChanged", new { proposalId, status = "AbortedByRiskGate", reason = riskResult.Reason }, ct); } catch { }
+                    }
                     if (proposal.TelegramMessageId.HasValue)
                     {
-                        await _telegram.UpdateProposalMessageAsync(proposal.TelegramMessageId.Value, $"⛔ ABORTED BY RISK GATE: {riskResult.Reason}", ct);
+                        await _telegram.UpdateProposalMessageAsync(proposal.TelegramMessageId.Value, $"⛔ ACTION REQUIRED ({proposal.Contract.TradingSymbol}): {riskResult.Reason}", ct);
                     }
+                    await _telegram.SendAlertAsync($"⚠️ TRADE BLOCKED ({proposal.Contract.TradingSymbol}): {riskResult.Reason}", ct);
                     return;
                 }
 

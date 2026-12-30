@@ -121,6 +121,9 @@ public sealed class UniversalEngineSchedulerWorker : BackgroundService
                     {
                         await _orchestrator.RunScannerAsync("LIVE_INTRADAY", "scheduled", todayIst, stoppingToken);
                         await _orchestrator.RunScannerAsync("NIFTY_OPTIONS", "scheduled", todayIst, stoppingToken);
+                        await _orchestrator.RunScannerAsync("BREAKOUT_MOMENTUM", "scheduled", todayIst, stoppingToken);
+                        await _orchestrator.RunScannerAsync("VWAP_PROFILE", "scheduled", todayIst, stoppingToken);
+                        await _orchestrator.RunScannerAsync("SMC_SCANNER", "scheduled", todayIst, stoppingToken);
                         _lastLiveScan = now;
                     }
 

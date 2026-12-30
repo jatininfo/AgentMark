@@ -118,13 +118,21 @@ public sealed class TelegramHitlService : ITelegramBotMessenger
             }
         });
 
-        var msg = await _botClient.SendMessage(
-            chatId: _options.OwnerChatId,
-            text: text,
-            replyMarkup: keyboard,
-            cancellationToken: ct);
+        try
+        {
+            var msg = await _botClient.SendMessage(
+                chatId: _options.OwnerChatId,
+                text: text,
+                replyMarkup: keyboard,
+                cancellationToken: ct);
 
-        return msg.MessageId;
+            return msg.MessageId;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to send Telegram trade proposal {ProposalId} (Dashboard UI approval still active)", proposal.ProposalId);
+            return null;
+        }
     }
 
     public async Task SendAlertAsync(string message, CancellationToken ct = default)

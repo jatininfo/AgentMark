@@ -70,7 +70,13 @@ public sealed class PreTradeRiskGate : IPreTradeRiskGate
         if (_portfolioService is not null &&
             !await _portfolioService.CanOpenPositionAsync(proposal.PortfolioId!.Value, "default", portfolioRisk, ct))
         {
-            return Reject("Portfolio buying power or portfolio risk cap is insufficient.");
+            var summary = await _portfolioService.GetSummaryAsync(proposal.PortfolioId.Value, "default", ct);
+            var reason = summary is null
+                ? "Portfolio buying power or portfolio risk cap is insufficient. Deposit funds on the Portfolio tab or adjust Risk Cap."
+                : summary.AvailableBuyingPowerInr < portfolioRisk
+                    ? $"Portfolio '{summary.Name}' buying power ₹{summary.AvailableBuyingPowerInr:N2} is below required ₹{portfolioRisk:N2}. Deposit funds on the Portfolio tab to trade."
+                    : $"Portfolio '{summary.Name}' risk cap ₹{summary.PortfolioRiskCapInr:N2} would be exceeded (required ₹{portfolioRisk:N2}). Increase Risk Cap on Portfolio tab or close an open position.";
+            return Reject(reason);
         }
 
         // 2. Kill-switch check.

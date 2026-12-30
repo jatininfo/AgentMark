@@ -25,8 +25,10 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
     private readonly ITelegramHitlService? _telegram;
     private readonly IStrategySignalLogRepository? _signalLogRepo;
     private readonly IScannerSignalExecutor? _signalExecutor;
+    private readonly IExecutionSettingsService? _executionSettings;
     private readonly UniversalEngineOptions _engineOptions;
     private readonly TradingOptions _tradingOptions;
+    private readonly ConcurrentDictionary<string, (DateTimeOffset LoggedAtUtc, string Signature)> _loggedSignalDedupe = new(StringComparer.OrdinalIgnoreCase);
 
     public ScannerOrchestrator(
         IEnumerable<IScanner> scanners,
@@ -39,7 +41,8 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         IOptions<UniversalEngineOptions>? engineOptions = null,
         IOptions<TradingOptions>? tradingOptions = null,
         IStrategySignalLogRepository? signalLogRepo = null,
-        IScannerSignalExecutor? signalExecutor = null)
+        IScannerSignalExecutor? signalExecutor = null,
+        IExecutionSettingsService? executionSettings = null)
     {
         _scanners = scanners.ToDictionary(s => s.Definition.ScannerId, StringComparer.OrdinalIgnoreCase);
         _repo = repo;
@@ -50,6 +53,7 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
         _telegram = telegram;
         _signalLogRepo = signalLogRepo;
         _signalExecutor = signalExecutor;
+        _executionSettings = executionSettings;
         _engineOptions = engineOptions?.Value ?? new UniversalEngineOptions();
         _tradingOptions = tradingOptions?.Value ?? new TradingOptions();
     }
@@ -263,7 +267,8 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
 
         if (_signalLogRepo is null || record.Candidates.Count == 0) return;
 
-        var mode = _tradingOptions.ExecutionMode.ToString().ToUpperInvariant();
+        var mode = (_executionSettings?.Current.ExecutionMode ?? _tradingOptions.ExecutionMode).ToString().ToUpperInvariant();
+        var nowOffset = new DateTimeOffset(_clock.UtcNow, TimeSpan.Zero);
         foreach (var c in record.Candidates)
         {
             try
@@ -273,6 +278,17 @@ public sealed class ScannerOrchestrator : IScannerOrchestrator
                           || c.Direction.Contains("PE", StringComparison.OrdinalIgnoreCase)
                     ? Domain.Enums.TradeDirection.ShortPE
                     : Domain.Enums.TradeDirection.LongCE;
+
+                var dedupeKey = $"{record.ScannerId}:{c.Symbol}:{dir}";
+                var sig = $"{c.TradeDecision}:{c.ReferencePrice}:{c.StopLoss}:{c.Target1}:{c.DataTimestampUtc:O}";
+                if (_loggedSignalDedupe.TryGetValue(dedupeKey, out var prev)
+                    && prev.Signature == sig
+                    && (nowOffset - prev.LoggedAtUtc).TotalMinutes < 15)
+                {
+                    continue;
+                }
+                _loggedSignalDedupe[dedupeKey] = (nowOffset, sig);
+
                 var passed = c.TradeDecision.Equals("CONFIRMED_TRADE_CANDIDATE", StringComparison.OrdinalIgnoreCase);
                 var execPx = c.ReferencePrice ?? 0m;
                 var slPx = c.StopLoss ?? 0m;

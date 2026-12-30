@@ -118,12 +118,14 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         await _slotLock.WaitAsync(ct);
         try
         {
-            // Avoid spamming duplicate HITL proposals when an active Notified proposal already exists for the symbol.
+            // Avoid spamming duplicate proposals when an active Notified or recent (15m) proposal exists for the symbol.
             var activePendingSymbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var recentProposals = await _proposalRepo.GetRecentAsync(50, ct);
-                foreach (var rp in recentProposals.Where(p => p.Status == ProposalStatus.Notified && p.ExpiresAtUtc > nowUtc))
+                foreach (var rp in recentProposals.Where(p =>
+                    (p.Status == ProposalStatus.Notified && p.ExpiresAtUtc > nowUtc)
+                    || (p.Status is ProposalStatus.Created or ProposalStatus.AbortedByRiskGate && p.CreatedAtUtc > nowUtc.AddMinutes(-15))))
                 {
                     activePendingSymbols.Add(rp.Contract.TradingSymbol);
                 }
@@ -143,6 +145,9 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                 {
                     _logger.LogInformation("Skipping scanner candidate {Scanner}/{Symbol}: max open positions reached ({Open}/{Max})",
                         run.ScannerId, c.Symbol, _positionMonitor.OpenPositions.Count, maxOpen);
+                    await _telegram.SendAlertAsync(
+                        $"⚠️ SCANNER SIGNAL HELD ({run.ScannerId} — {c.Symbol}): Max open positions reached ({_positionMonitor.OpenPositions.Count}/{maxOpen}). Close a position or increase MaxOpenPositions in Settings to take new signals.",
+                        ct);
                     break;
                 }
 
@@ -307,11 +312,30 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         // Create HITL proposal (Status = Notified) and ask user in Telegram + Dashboard UI.
         if (!shouldAutoExecute)
         {
+            string? portfolioWarning = null;
+            if (_portfolioService is not null && portfolioId.HasValue)
+            {
+                try
+                {
+                    if (!await _portfolioService.CanOpenPositionAsync(portfolioId.Value, "default", maxRisk, ct))
+                    {
+                        var summary = await _portfolioService.GetSummaryAsync(portfolioId.Value, "default", ct);
+                        portfolioWarning = summary is null
+                            ? "⚠️ Portfolio buying power / risk cap is low — deposit funds on Portfolio tab before approving."
+                            : $"⚠️ Portfolio '{summary.Name}' buying power ₹{summary.AvailableBuyingPowerInr:N2} < required ₹{maxRisk:N2} — deposit funds on Portfolio tab before approving.";
+                    }
+                }
+                catch { /* Non-fatal */ }
+            }
+
             var ttlMinutes = cfg.ExecutionMode == ExecutionMode.Live ? 5 : 15;
+            var rationale = portfolioWarning is null
+                ? new[] { $"Scanner: {scannerId}", c.Explanation }
+                : new[] { $"Scanner: {scannerId}", c.Explanation, portfolioWarning };
             var hitlProposal = new TradeProposal(
                 Guid.NewGuid(), c.CandidateId, c.Symbol, direction, contract, qty, rawLots,
                 entry, sl, t1, sl, maxRisk, (int)Math.Round(Math.Clamp(c.Score.CombinedScore / 10m, 1m, 10m)),
-                [$"Scanner: {scannerId}", c.Explanation],
+                rationale,
                 ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes),
                 PortfolioId: portfolioId);
 
@@ -319,18 +343,27 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
             await _redis.SetLtpAsync(securityId, entry, ct);
             var dailyPnl = await _redis.GetDailyPnlAsync(todayIst, ct);
             var msgId = await _telegram.SendTradeProposalAsync(hitlProposal, 0m, dailyPnl, ct);
+            var notes = portfolioWarning is null
+                ? $"Awaiting approval [{modeLabel}] — Scanner {scannerId}"
+                : $"Awaiting approval [{modeLabel}] — Scanner {scannerId} | {portfolioWarning}";
             await _proposalRepo.UpdateStatusAsync(hitlProposal.ProposalId, ProposalStatus.Notified,
-                $"Awaiting approval [{modeLabel}] — Scanner {scannerId}", telegramMessageId: msgId, ct: ct);
+                notes, telegramMessageId: msgId, ct: ct);
             if (_realtime is not null)
             {
                 try { await _realtime.PublishAsync("Proposals", "ProposalChanged", new { hitlProposal.ProposalId, status = "Notified" }, ct); } catch { }
+            }
+            if (portfolioWarning is not null)
+            {
+                await _telegram.SendAlertAsync($"⚠️ ACTION REQUIRED ({scannerId} — {c.Symbol}): {portfolioWarning}", ct);
             }
 
             activePendingSymbols.Add(c.Symbol);
             _logger.LogInformation("[{Mode} HITL] Queued scanner proposal {ProposalId} for {Scanner}/{Symbol} awaiting Telegram/UI approval",
                 modeLabel, hitlProposal.ProposalId, scannerId, c.Symbol);
             return new ScannerTradeActionResult(true, "QueuedForApproval", hitlProposal.ProposalId,
-                $"Queued [{modeLabel}] approval for {c.Symbol} (Telegram + Dashboard).");
+                portfolioWarning is null
+                    ? $"Queued [{modeLabel}] approval for {c.Symbol} (Telegram + Dashboard)."
+                    : $"Queued [{modeLabel}] approval for {c.Symbol}, but {portfolioWarning}");
         }
 
         // Auto-execution path (must transition to Notified BEFORE PreTradeRiskGate check).
@@ -348,6 +381,11 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         if (!riskResult.Allowed)
         {
             await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.AbortedByRiskGate, riskResult.Reason, nowUtc, ct: ct);
+            if (_realtime is not null)
+            {
+                try { await _realtime.PublishAsync("Proposals", "ProposalChanged", new { proposal.ProposalId, status = "AbortedByRiskGate", reason = riskResult.Reason }, ct); } catch { }
+            }
+            await _telegram.SendAlertAsync($"⚠️ SCANNER TRADE BLOCKED ({scannerId} — {c.Symbol}): {riskResult.Reason}", ct);
             return new ScannerTradeActionResult(false, "Rejected", proposal.ProposalId, riskResult.Reason);
         }
 
