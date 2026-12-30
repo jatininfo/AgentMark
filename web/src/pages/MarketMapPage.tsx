@@ -149,10 +149,39 @@ export const MarketMapPage: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    loadBaskets();
+  }, []);
+
+  useEffect(() => {
     if (showManage) {
       loadBaskets();
     }
   }, [showManage]);
+
+  const handleClonePredefined = async (pb: PredefinedBasket) => {
+    setBusyBasket(true);
+    try {
+      const created = await api.post<{ basket: UserBasket }>('/api/v1/market/baskets', {
+        name: `${pb.name} (Custom)`,
+        description: `Cloned from ${pb.name}`,
+      });
+      await Promise.all(
+        pb.symbols.map((sym) =>
+          api.post(`/api/v1/market/baskets/${created.basket.basketId}/items`, { symbol: sym }).catch(() => null)
+        )
+      );
+      await loadBaskets();
+      setActiveEditBasketId(created.basket.basketId);
+      setEditingName(created.basket.name);
+      onSelectBasket(`BASKET:${created.basket.basketId}`);
+      onRefresh();
+      onToast?.('ok', `Cloned ${pb.name} into "${created.basket.name}" — you can now add or remove stocks.`);
+    } catch (err) {
+      onToast?.('err', err instanceof Error ? err.message : 'Failed to clone basket');
+    } finally {
+      setBusyBasket(false);
+    }
+  };
 
   // If user selected a user basket in dropdown, sync activeEditBasketId
   useEffect(() => {
@@ -380,9 +409,20 @@ export const MarketMapPage: React.FC<Props> = ({
                         {pb.symbols.length} symbols · {pb.description}
                       </div>
                     </div>
-                    <button type="button" className="btn btn-sm" onClick={() => onSelectBasket(pb.id)}>
-                      View
-                    </button>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" className="btn btn-sm" onClick={() => onSelectBasket(pb.id)}>
+                        View
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busyBasket}
+                        onClick={() => handleClonePredefined(pb)}
+                        title="Clone into a customizable user basket so you can add/remove stocks"
+                      >
+                        <Plus size={11} /> Customize
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -627,7 +667,15 @@ export const MarketMapPage: React.FC<Props> = ({
             >
               <RefreshCw size={12} className={isFetching ? 'spin' : undefined} /> Refresh
             </button>
-            <TimestampBadge utc={data?.generatedAtUtc} nowMs={nowMs} />
+            <TimestampBadge
+              utc={
+                liveMergedItems.reduce((latest, it) => {
+                  const t = it.retrievedAtUtc;
+                  return !latest || (t && t > latest) ? t : latest;
+                }, data?.generatedAtUtc ?? '') || data?.generatedAtUtc
+              }
+              nowMs={nowMs}
+            />
           </div>
         }
       >
@@ -702,6 +750,13 @@ export const MarketMapPage: React.FC<Props> = ({
                   const minP = prices.length ? Math.min(...prices) : 0;
                   const maxP = prices.length ? Math.max(...prices) : 0;
 
+                  const activeUserBasket = selectedBasket.startsWith('BASKET:')
+                    ? userBaskets.find((b) => b.basketId === selectedBasket.slice('BASKET:'.length))
+                    : undefined;
+                  const matchingBasketItem = activeUserBasket?.items.find(
+                    (it) => it.symbol.toUpperCase() === stock.symbol.toUpperCase()
+                  );
+
                   return (
                     <div
                       key={stock.symbol}
@@ -721,19 +776,40 @@ export const MarketMapPage: React.FC<Props> = ({
                         <strong className="mono" style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>
                           {stock.symbol}
                         </strong>
-                        <span
-                          className="mono"
-                          style={{
-                            fontSize: 11.5,
-                            fontWeight: 700,
-                            color: accent,
-                            background: isPos ? 'rgba(34,197,94,0.14)' : isNeg ? 'rgba(239,68,68,0.14)' : 'rgba(148,163,184,0.12)',
-                            padding: '2px 6px',
-                            borderRadius: 5,
-                          }}
-                        >
-                          {stock.changePct !== null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '—'}
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              color: accent,
+                              background: isPos ? 'rgba(34,197,94,0.14)' : isNeg ? 'rgba(239,68,68,0.14)' : 'rgba(148,163,184,0.12)',
+                              padding: '2px 6px',
+                              borderRadius: 5,
+                            }}
+                          >
+                            {stock.changePct !== null ? `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%` : '—'}
+                          </span>
+                          {activeUserBasket && matchingBasketItem && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSymbol(activeUserBasket.basketId, matchingBasketItem.itemId)}
+                              disabled={busyBasket}
+                              title={`Remove ${stock.symbol} from ${activeUserBasket.name}`}
+                              style={{
+                                background: 'rgba(255,255,255,0.06)',
+                                border: '1px solid rgba(255,255,255,0.12)',
+                                borderRadius: 4,
+                                color: 'var(--text-muted)',
+                                cursor: 'pointer',
+                                padding: 2,
+                                display: 'inline-flex',
+                              }}
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Price & Change */}

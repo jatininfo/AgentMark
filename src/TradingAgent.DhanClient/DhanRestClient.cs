@@ -755,4 +755,68 @@ public sealed class DhanRestClient : IDhanRestClient
     }
 
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
+    public async Task<IReadOnlyDictionary<string, DhanEquityQuote>> GetEquityMarketQuotesAsync(
+        IReadOnlyCollection<string> securityIds,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, DhanEquityQuote>(StringComparer.OrdinalIgnoreCase);
+        var numericIds = securityIds
+            .Select(s => int.TryParse(s?.Trim(), out var id) ? id : 0)
+            .Where(id => id > 0)
+            .Distinct()
+            .Take(1000)
+            .ToArray();
+        if (numericIds.Length == 0 || string.IsNullOrWhiteSpace(_options.AccessToken))
+        {
+            return result;
+        }
+
+        try
+        {
+            using var req = CreateRequest(HttpMethod.Post, "/marketfeed/quote", new { NSE_EQ = numericIds });
+            using var resp = await _readClient.SendAsync(req, ct);
+            await EnsureDhanSuccessAsync(resp, "POST /marketfeed/quote", ct);
+            using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            if (!doc.RootElement.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object)
+                return result;
+
+            if (!dataEl.TryGetProperty("NSE_EQ", out var eqEl) || eqEl.ValueKind != JsonValueKind.Object)
+                return result;
+
+            foreach (var prop in eqEl.EnumerateObject())
+            {
+                var q = prop.Value;
+                if (q.ValueKind != JsonValueKind.Object) continue;
+
+                var ltp = GetDecimal(q, "last_price", "ltp", "LTP");
+                decimal open = 0m, high = 0m, low = 0m, close = 0m;
+                if (q.TryGetProperty("ohlc", out var ohlc) && ohlc.ValueKind == JsonValueKind.Object)
+                {
+                    open = GetDecimal(ohlc, "open", "Open");
+                    high = GetDecimal(ohlc, "high", "High");
+                    low = GetDecimal(ohlc, "low", "Low");
+                    close = GetDecimal(ohlc, "close", "Close", "prev_close");
+                }
+                var vol = GetLong(q, "volume", "vol");
+                if (ltp > 0m || open > 0m || close > 0m)
+                {
+                    result[prop.Name] = new DhanEquityQuote(
+                        prop.Name,
+                        ltp > 0m ? ltp : close,
+                        open,
+                        high,
+                        low,
+                        close,
+                        vol > 0 ? vol : null);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "DhanHQ /marketfeed/quote failed for {Count} equity instruments", numericIds.Length);
+        }
+
+        return result;
+    }
 }

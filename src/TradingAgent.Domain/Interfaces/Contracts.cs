@@ -31,7 +31,18 @@ public interface IDhanRestClient
     Task<bool> CancelOrderAsync(string brokerOrderId, CancellationToken ct = default);
     Task<OrderResult?> GetOrderByCorrelationIdAsync(string correlationId, CancellationToken ct = default);
     Task<IReadOnlyList<OrderUpdateEvent>> GetOrderBookAsync(CancellationToken ct = default);
+    Task<IReadOnlyDictionary<string, DhanEquityQuote>> GetEquityMarketQuotesAsync(IReadOnlyCollection<string> securityIds, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyDictionary<string, DhanEquityQuote>>(new Dictionary<string, DhanEquityQuote>());
 }
+
+public sealed record DhanEquityQuote(
+    string SecurityId,
+    decimal Ltp,
+    decimal Open,
+    decimal High,
+    decimal Low,
+    decimal PreviousClose,
+    long? Volume);
 
 public interface IMarketFeedStatus
 {

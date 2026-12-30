@@ -75,6 +75,35 @@ public static class PortfolioSchemaBootstrapper
                 ON order_audit_logs ("PortfolioId");
             CREATE INDEX IF NOT EXISTS "IX_positions_PortfolioId"
                 ON positions ("PortfolioId");
+
+            DO $$
+            DECLARE
+                col_name text;
+            BEGIN
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'portfolios' AND column_name = 'owner_key') THEN
+                    EXECUTE 'UPDATE portfolios SET "PortfolioId" = COALESCE("PortfolioId", portfolio_id), "OwnerKey" = COALESCE(NULLIF("OwnerKey", ''default''), owner_key, ''default''), "Name" = COALESCE(NULLIF("Name", ''''), name, ''''), "Type" = COALESCE("Type", type, ''Virtual''), "Status" = COALESCE("Status", status, ''Active''), "CreatedAtUtc" = COALESCE("CreatedAtUtc", created_at_utc, now()), "ArchivedAtUtc" = COALESCE("ArchivedAtUtc", archived_at_utc), "MaxRiskInr" = COALESCE("MaxRiskInr", max_risk_inr, 0)';
+                END IF;
+                FOR col_name IN
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_name = 'portfolios'
+                      AND column_name IN ('portfolio_id','owner_key','name','type','status','created_at_utc','max_risk_inr')
+                      AND is_nullable = 'NO'
+                LOOP
+                    EXECUTE format('ALTER TABLE portfolios ALTER COLUMN %I DROP NOT NULL', col_name);
+                END LOOP;
+
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'portfolio_ledger_entries' AND column_name = 'entry_id') THEN
+                    EXECUTE 'UPDATE portfolio_ledger_entries SET "EntryId" = COALESCE("EntryId", entry_id), "PortfolioId" = COALESCE("PortfolioId", portfolio_id), "EntryType" = COALESCE("EntryType", entry_type, ''Deposit''), "AmountInr" = COALESCE("AmountInr", amount_inr, 0), "BalanceAfterInr" = COALESCE("BalanceAfterInr", balance_after_inr, 0), "Reference" = COALESCE(NULLIF("Reference", ''''), reference, ''''), "Notes" = COALESCE("Notes", notes), "CreatedAtUtc" = COALESCE("CreatedAtUtc", created_at_utc, now()), "CreatedBy" = COALESCE("CreatedBy", created_by, ''system'')';
+                END IF;
+                FOR col_name IN
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_name = 'portfolio_ledger_entries'
+                      AND column_name IN ('entry_id','portfolio_id','entry_type','amount_inr','balance_after_inr','reference','created_at_utc','created_by')
+                      AND is_nullable = 'NO'
+                LOOP
+                    EXECUTE format('ALTER TABLE portfolio_ledger_entries ALTER COLUMN %I DROP NOT NULL', col_name);
+                END LOOP;
+            END $$;
             """, ct);
     }
 }

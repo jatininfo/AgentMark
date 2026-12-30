@@ -377,7 +377,7 @@ export function App() {
     queryKey: ['ume-market-map', marketMapBasket],
     queryFn: () => api.get<MarketMapResponse>(`/api/v1/market/map?basket=${encodeURIComponent(marketMapBasket)}`),
     enabled: canRead && tab === 'ume-market-map',
-    refetchInterval: 4_000,
+    refetchInterval: 2_000,
   });
 
   const scannersQuery = useQuery({

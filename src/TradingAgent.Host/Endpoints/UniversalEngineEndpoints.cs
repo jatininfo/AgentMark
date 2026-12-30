@@ -3,6 +3,7 @@ using TradingAgent.Analytics;
 using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
+using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Time;
 using TradingAgent.Domain.Universal;
 using TradingAgent.Host.Services;
@@ -119,6 +120,8 @@ public static class UniversalEngineEndpoints
             INseMcpClient nseMcp,
             IScannerDataAccessor data,
             IMarketFeedSubscriptionManager subscriptionManager,
+            IDhanRestClient dhanRest,
+            IMarketFeedStatus feedStatus,
             IClock clock,
             CancellationToken ct) =>
         {
@@ -193,17 +196,24 @@ public static class UniversalEngineEndpoints
 
             symbols = symbols.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToUpperInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-            // Auto-subscribe resolved equity instruments to DhanHQ live WebSocket feed so Redis LTP & SignalR ticks update in real time.
+            // Resolve scrips, auto-subscribe to DhanHQ live WebSocket feed, and fetch live DhanHQ REST quotes.
+            var scripBySymbol = new Dictionary<string, ScripInstrument>(StringComparer.OrdinalIgnoreCase);
             var toSubscribe = new List<(DhanExchangeSegment Segment, string SecurityId)>();
+            var allSecurityIds = new List<string>();
             foreach (var sym in symbols)
             {
                 var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
                     i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
                     && (i.SymbolName.Equals(sym, StringComparison.OrdinalIgnoreCase)
                         || i.TradingSymbol.Equals(sym, StringComparison.OrdinalIgnoreCase)));
-                if (scrip is not null && _subscribedSecurityIds.TryAdd(scrip.SecurityId, 1))
+                if (scrip is not null)
                 {
-                    toSubscribe.Add((DhanExchangeSegment.NseEq, scrip.SecurityId));
+                    scripBySymbol[sym] = scrip;
+                    allSecurityIds.Add(scrip.SecurityId);
+                    if (!_subscribedSecurityIds.ContainsKey(scrip.SecurityId))
+                    {
+                        toSubscribe.Add((DhanExchangeSegment.NseEq, scrip.SecurityId));
+                    }
                 }
             }
             if (toSubscribe.Count > 0)
@@ -211,19 +221,33 @@ public static class UniversalEngineEndpoints
                 try
                 {
                     await subscriptionManager.SubscribeAsync(toSubscribe, requestCode: 17, ct);
+                    if (feedStatus.IsMarketFeedConnected)
+                    {
+                        foreach (var item in toSubscribe) _subscribedSecurityIds.TryAdd(item.SecurityId, 1);
+                    }
                 }
                 catch { /* Non-fatal if WS not connected yet */ }
             }
 
+            IReadOnlyDictionary<string, DhanEquityQuote> dhanQuotes = new Dictionary<string, DhanEquityQuote>(StringComparer.OrdinalIgnoreCase);
+            if (allSecurityIds.Count > 0)
+            {
+                try
+                {
+                    dhanQuotes = await dhanRest.GetEquityMarketQuotesAsync(allSecurityIds, ct);
+                }
+                catch { /* Non-fatal; Redis & NSE MCP still apply */ }
+            }
+
             var mcpBySymbol = new Dictionary<string, NormalizedQuote>(StringComparer.OrdinalIgnoreCase);
-            if (symbols.Length > 0 && nseMcp.IsEnabled)
+            if (symbols.Length > 0 && nseMcp.IsEnabled && dhanQuotes.Count < symbols.Length)
             {
                 try
                 {
                     var bulk = await nseMcp.GetBulkQuotesAsync(symbols, ct);
                     foreach (var q in bulk) mcpBySymbol[q.Symbol] = q;
                 }
-                catch { /* Non-fatal; DhanHQ Redis LTP still applies */ }
+                catch { /* Non-fatal; DhanHQ Redis/REST still applies */ }
             }
 
             var fetchSeries = includeSeries ?? true;
@@ -231,17 +255,23 @@ public static class UniversalEngineEndpoints
             var itemTasks = symbols.Select(async sym =>
             {
                 mcpBySymbol.TryGetValue(sym, out var mq);
-                var scrip = scripMaster.AllInstruments.FirstOrDefault(i =>
-                    i.Segment.Equals("E", StringComparison.OrdinalIgnoreCase)
-                    && (i.SymbolName.Equals(sym, StringComparison.OrdinalIgnoreCase)
-                        || i.TradingSymbol.Equals(sym, StringComparison.OrdinalIgnoreCase)));
-                decimal? redisLtp = scrip is not null ? await redis.GetLtpAsync(scrip.SecurityId, ct) : null;
-                var liveLtp = redisLtp is > 0m ? redisLtp.Value : mq?.LastTradedPrice;
+                scripBySymbol.TryGetValue(sym, out var scrip);
+                DhanEquityQuote? dq = scrip is not null && dhanQuotes.TryGetValue(scrip.SecurityId, out var foundDq) ? foundDq : null;
 
-                var open = mq?.Open is > 0m ? mq.Open : (liveLtp ?? 0m);
-                var prevClose = mq?.PreviousClose is > 0m ? mq.PreviousClose : (open > 0m ? open : (liveLtp ?? 0m));
-                var high = mq?.High is > 0m ? mq.High : (liveLtp ?? 0m);
-                var low = mq?.Low is > 0m ? mq.Low : (liveLtp ?? 0m);
+                decimal? redisLtp = scrip is not null ? await redis.GetLtpAsync(scrip.SecurityId, ct) : null;
+                if (dq is not null && dq.Ltp > 0m && (!redisLtp.HasValue || redisLtp.Value <= 0m))
+                {
+                    await redis.SetLtpAsync(scrip!.SecurityId, dq.Ltp, ct);
+                }
+
+                var liveLtp = redisLtp is > 0m ? redisLtp.Value
+                    : dq?.Ltp is > 0m ? dq.Ltp
+                    : mq?.LastTradedPrice;
+
+                var open = dq?.Open is > 0m ? dq.Open : (mq?.Open is > 0m ? mq.Open : (liveLtp ?? 0m));
+                var prevClose = dq?.PreviousClose is > 0m ? dq.PreviousClose : (mq?.PreviousClose is > 0m ? mq.PreviousClose : (open > 0m ? open : (liveLtp ?? 0m)));
+                var high = dq?.High is > 0m ? dq.High : (mq?.High is > 0m ? mq.High : (liveLtp ?? 0m));
+                var low = dq?.Low is > 0m ? dq.Low : (mq?.Low is > 0m ? mq.Low : (liveLtp ?? 0m));
                 if (liveLtp is > 0m)
                 {
                     if (high <= 0m || liveLtp.Value > high) high = liveLtp.Value;
@@ -251,8 +281,8 @@ public static class UniversalEngineEndpoints
                 decimal? change = liveLtp is > 0m && prevClose > 0m ? Math.Round(liveLtp.Value - prevClose, 2)
                     : (mq is not null && mq.PreviousClose > 0m ? Math.Round(mq.LastTradedPrice - mq.PreviousClose, 2) : null);
                 decimal? changePct = liveLtp is > 0m && prevClose > 0m ? Math.Round((liveLtp.Value - prevClose) / prevClose * 100m, 2) : mq?.ChangePct;
-                var provider = redisLtp is > 0m && mq is not null ? "DhanHQ+NSE_MCP"
-                    : redisLtp is > 0m ? "DhanHQ"
+                var provider = redisLtp is > 0m || dq is not null
+                    ? (mq is not null ? "DhanHQ+NSE_MCP" : "DhanHQ")
                     : mq is not null ? mq.Provider : "Unavailable";
                 var quality = liveLtp is > 0m ? "Valid" : "Missing";
 
