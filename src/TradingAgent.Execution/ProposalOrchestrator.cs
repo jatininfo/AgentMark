@@ -32,6 +32,9 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
     private readonly IClock _clock;
     private readonly IPortfolioService? _portfolioService;
     private readonly ISignalScoringWorkflow? _scoringWorkflow;
+    private readonly RiskOptions _riskOptions;
+    private readonly IAiPerformanceFeedbackService? _aiFeedback;
+    private readonly IAiGateEvaluator _aiGateEvaluator;
     private readonly ILogger<ProposalOrchestrator> _logger;
     private readonly SemaphoreSlim _slotLock = new(1, 1);
 
@@ -57,7 +60,10 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         IExecutionSettingsService? executionSettings = null,
         IMarketRealtimePublisher? realtime = null,
         IPortfolioService? portfolioService = null,
-        ISignalScoringWorkflow? scoringWorkflow = null)
+        ISignalScoringWorkflow? scoringWorkflow = null,
+        IAiPerformanceFeedbackService? aiFeedback = null,
+        IAiGateEvaluator? aiGateEvaluator = null,
+        IOptions<RiskOptions>? riskOptions = null)
     {
         _dhanRestClient = dhanRestClient;
         _scripMaster = scripMaster;
@@ -80,6 +86,9 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
         _realtime = realtime;
         _clock = clock;
         _portfolioService = portfolioService;
+        _riskOptions = riskOptions?.Value ?? new RiskOptions();
+        _aiFeedback = aiFeedback;
+        _aiGateEvaluator = aiGateEvaluator ?? new AiGateEvaluator();
         _logger = logger;
     }
 
@@ -167,6 +176,21 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             ? await _scoringWorkflow.ScoreStrategySignalAsync(signal, contract, ct)
             : await _aiAgent.EnrichAsync(signal, contract, ct);
 
+        var feedback = _riskOptions.AiHistoricalFeedbackEnabled && _aiFeedback is not null
+            ? await _aiFeedback.GetSnapshotAsync(
+                aiResult.ConfidenceScore,
+                nowUtc,
+                _riskOptions.AiHistoricalFeedbackLookbackTrades,
+                _riskOptions.AiHistoricalFeedbackMinimumSamples,
+                ct)
+            : new AiPerformanceSnapshot(0, 0m, 0m, Math.Clamp(aiResult.ConfidenceScore, 1, 10), "Historical AI feedback disabled.");
+        var aiGate = _aiGateEvaluator.Evaluate(aiResult, feedback, _riskOptions);
+        if (!aiGate.Allowed)
+        {
+            await LogAndNotifySkippedAsync(signal, "AI_GATE", aiGate.Reason, ct);
+            return;
+        }
+
         var entryPrice = contract.Ltp;
         var hardSlPrice = Math.Round(entryPrice * (1m - contract.HardSlPct), 2);
         var target1Price = Math.Round(entryPrice * (1m + contract.HardSlPct * contract.TargetOneRrRatio), 2);
@@ -192,7 +216,17 @@ public sealed class ProposalOrchestrator : IProposalOrchestrator
             ProposalStatus.Created,
             nowUtc,
              nowUtc.AddSeconds(_tradingOptions.ProposalTtlSeconds),
-             PortfolioId: executionPortfolio?.PortfolioId);
+              PortfolioId: executionPortfolio?.PortfolioId,
+              AiApprovalMode: aiGate.Mode,
+              AiCalibratedScore: aiGate.CalibratedScore,
+              AiMinimumScore: aiGate.MinimumScore,
+              AiApprovedForExecution: aiGate.AiApproved,
+              AiUsedFallback: aiGate.UsedFallback,
+              AiAlignment: aiGate.Alignment,
+              AiDisagreement: aiGate.Disagreement,
+              AiHistoricalSampleCount: aiGate.HistoricalSampleCount,
+              AiGateReason: aiGate.Reason,
+              AiGateAllowed: aiGate.Allowed);
 
         await _proposalRepo.CreateAsync(proposal, ct);
         await LogSignalOutcomeAsync(

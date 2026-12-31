@@ -19,6 +19,16 @@ public sealed class TradeProposalEntity
     public decimal StructuralSlFutures { get; set; }
     public decimal MaxRiskInr { get; set; }
     public int AiConfidenceScore { get; set; }
+    public AiApprovalMode AiApprovalMode { get; set; }
+    public decimal AiCalibratedScore { get; set; }
+    public int AiMinimumScore { get; set; }
+    public bool AiApprovedForExecution { get; set; }
+    public bool AiUsedFallback { get; set; }
+    public AiAlignment AiAlignment { get; set; }
+    public bool AiDisagreement { get; set; }
+    public int AiHistoricalSampleCount { get; set; }
+    public string? AiGateReason { get; set; }
+    public bool AiGateAllowed { get; set; }
     public string AiRationaleJson { get; set; } = "[]";
     public ProposalStatus Status { get; set; }
     public DateTime CreatedAtUtc { get; set; }
@@ -162,6 +172,8 @@ public sealed class TradingDbContext : DbContext
             e.Property(x => x.AiRationaleJson).HasColumnType("jsonb");
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             e.Property(x => x.Direction).HasConversion<string>().HasMaxLength(16);
+            e.Property(x => x.AiApprovalMode).HasConversion<string>().HasMaxLength(24);
+            e.Property(x => x.AiAlignment).HasConversion<string>().HasMaxLength(16);
             e.Property(x => x.MaxRiskInr).HasPrecision(18, 2);
             e.HasIndex(x => new { x.Status, x.ExpiresAtUtc });
             e.HasIndex(x => x.CreatedAtUtc);

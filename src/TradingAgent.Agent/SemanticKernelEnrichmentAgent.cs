@@ -6,6 +6,7 @@ using Microsoft.SemanticKernel.ChatCompletion;
 using Microsoft.SemanticKernel.Connectors.OpenAI;
 using TradingAgent.Agent.Plugins;
 using TradingAgent.Domain.Configuration;
+using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Interfaces;
 using TradingAgent.Domain.Models;
 using TradingAgent.Domain.Universal;
@@ -86,7 +87,9 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
                 Respond strictly as raw JSON matching this schema:
                 {
                   "approvedForNotification": true,
+                  "approvedForExecution": true,
                   "confidenceScore": 1-10 integer,
+                  "directionAssessment": "ALIGNED" or "DISAGREE" or "UNKNOWN",
                   "summaryRationale": ["concise bullet 1", "concise bullet 2", "concise bullet 3"]
                 }
                 """);
@@ -171,7 +174,9 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
                 Respond strictly as raw JSON matching this schema:
                 {
                   "approvedForNotification": true,
+                  "approvedForExecution": true,
                   "confidenceScore": 1-10 integer,
+                  "directionAssessment": "ALIGNED" or "DISAGREE" or "UNKNOWN",
                   "summaryRationale": ["concise bullet 1", "concise bullet 2", "concise bullet 3"]
                 }
                 """);
@@ -287,7 +292,18 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             var approved = !root.TryGetProperty("approvedForNotification", out var a) || a.GetBoolean();
+            var approvedForExecution = !root.TryGetProperty("approvedForExecution", out var execution) || execution.GetBoolean();
             var score = root.TryGetProperty("confidenceScore", out var s) ? Math.Clamp(s.GetInt32(), 1, 10) : 7;
+            var alignment = TradingAgent.Domain.Enums.AiAlignment.Unknown;
+            if (root.TryGetProperty("directionAssessment", out var assessment))
+            {
+                alignment = assessment.GetString()?.Trim().ToUpperInvariant() switch
+                {
+                    "ALIGNED" => TradingAgent.Domain.Enums.AiAlignment.Aligned,
+                    "DISAGREE" or "DISAGREED" => TradingAgent.Domain.Enums.AiAlignment.Disagree,
+                    _ => TradingAgent.Domain.Enums.AiAlignment.Unknown
+                };
+            }
             var bullets = new List<string>(3);
             if (root.TryGetProperty("summaryRationale", out var r) && r.ValueKind == JsonValueKind.Array)
             {
@@ -299,7 +315,8 @@ public sealed class SemanticKernelEnrichmentAgent : IAiEnrichmentAgent
             }
 
             if (bullets.Count == 0) return null;
-            return new AiEnrichmentResult(approved, score, bullets, UsedFallback: false);
+            return new AiEnrichmentResult(approved, score, bullets, UsedFallback: false,
+                ApprovedForExecution: approvedForExecution, Alignment: alignment);
         }
         catch (JsonException)
         {

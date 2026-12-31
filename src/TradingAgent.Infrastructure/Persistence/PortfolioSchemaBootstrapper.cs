@@ -13,6 +13,16 @@ public static class PortfolioSchemaBootstrapper
         await db.Database.ExecuteSqlRawAsync(
             """
             ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "PortfolioId" uuid NULL;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiApprovalMode" varchar(24) NOT NULL DEFAULT 'Disabled';
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiCalibratedScore" numeric NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiMinimumScore" integer NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiApprovedForExecution" boolean NOT NULL DEFAULT true;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiUsedFallback" boolean NOT NULL DEFAULT false;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiAlignment" varchar(16) NOT NULL DEFAULT 'Unknown';
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiDisagreement" boolean NOT NULL DEFAULT false;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiHistoricalSampleCount" integer NOT NULL DEFAULT 0;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiGateReason" text NULL;
+            ALTER TABLE IF EXISTS trade_proposals ADD COLUMN IF NOT EXISTS "AiGateAllowed" boolean NOT NULL DEFAULT true;
             ALTER TABLE IF EXISTS order_audit_logs ADD COLUMN IF NOT EXISTS "PortfolioId" uuid NULL;
             ALTER TABLE IF EXISTS positions ADD COLUMN IF NOT EXISTS "PortfolioId" uuid NULL;
             ALTER TABLE IF EXISTS positions ADD COLUMN IF NOT EXISTS "BrokerExitFilledQuantity" integer NOT NULL DEFAULT 0;

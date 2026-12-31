@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using TradingAgent.Domain.Configuration;
 using TradingAgent.Domain.Enums;
 using TradingAgent.Domain.Models;
 
@@ -14,6 +15,31 @@ public interface IDhanScripMasterService
     int GetLotSize(string underlying, int fallback);
     IReadOnlyList<ScripInstrument> AllInstruments { get; }
     DateTime? LastSyncedAtUtc { get; }
+}
+
+public sealed record AiPerformanceSnapshot(
+    int SampleCount,
+    decimal WinRatePct,
+    decimal AveragePnlInr,
+    decimal CalibratedScore,
+    string Summary);
+
+public interface IAiPerformanceFeedbackService
+{
+    Task<AiPerformanceSnapshot> GetSnapshotAsync(
+        int rawScore,
+        DateTime asOfUtc,
+        int lookbackTrades,
+        int minimumSamples,
+        CancellationToken ct = default);
+}
+
+public interface IAiGateEvaluator
+{
+    AiGateDecision Evaluate(
+        AiEnrichmentResult aiResult,
+        AiPerformanceSnapshot feedback,
+        RiskOptions options);
 }
 
 public interface IDhanRestClient

@@ -75,6 +75,16 @@ public sealed class PostgresTradeProposalRepository : ITradeProposalRepository
         StructuralSlFutures = p.StructuralSlFutures,
         MaxRiskInr = p.MaxRiskInr,
         AiConfidenceScore = p.AiConfidenceScore,
+         AiApprovalMode = p.AiApprovalMode,
+         AiCalibratedScore = p.AiCalibratedScore,
+         AiMinimumScore = p.AiMinimumScore,
+         AiApprovedForExecution = p.AiApprovedForExecution,
+         AiUsedFallback = p.AiUsedFallback,
+         AiAlignment = p.AiAlignment,
+         AiDisagreement = p.AiDisagreement,
+         AiHistoricalSampleCount = p.AiHistoricalSampleCount,
+         AiGateReason = p.AiGateReason,
+         AiGateAllowed = p.AiGateAllowed,
         AiRationaleJson = JsonSerializer.Serialize(p.AiRationale),
         Status = p.Status,
         CreatedAtUtc = p.CreatedAtUtc,
@@ -91,8 +101,10 @@ public sealed class PostgresTradeProposalRepository : ITradeProposalRepository
         return new TradeProposal(
             e.ProposalId, e.SignalId, e.Underlying, e.Direction, contract,
             e.Quantity, e.Lots, e.EntryPrice, e.HardSlPrice, e.Target1Price,
-            e.StructuralSlFutures, e.MaxRiskInr, e.AiConfidenceScore, rationale,
-            e.Status, e.CreatedAtUtc, e.ExpiresAtUtc, e.DecidedAtUtc, e.DecisionNotes, e.TelegramMessageId, e.PortfolioId);
+             e.StructuralSlFutures, e.MaxRiskInr, e.AiConfidenceScore, rationale,
+             e.Status, e.CreatedAtUtc, e.ExpiresAtUtc, e.DecidedAtUtc, e.DecisionNotes, e.TelegramMessageId, e.PortfolioId,
+             e.AiApprovalMode, e.AiCalibratedScore, e.AiMinimumScore, e.AiApprovedForExecution,
+             e.AiUsedFallback, e.AiAlignment, e.AiDisagreement, e.AiHistoricalSampleCount, e.AiGateReason, e.AiGateAllowed);
     }
 }
 

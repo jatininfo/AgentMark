@@ -6,6 +6,21 @@ public enum ExecutionMode
     Live = 1
 }
 
+public enum AiApprovalMode
+{
+    Disabled = 0,
+    Advisory = 1,
+    BlockOnReject = 2,
+    RequireApproval = 3
+}
+
+public enum AiAlignment
+{
+    Unknown = 0,
+    Aligned = 1,
+    Disagree = 2
+}
+
 public enum PortfolioType
 {
     Virtual = 0,

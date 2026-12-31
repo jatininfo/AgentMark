@@ -76,6 +76,13 @@ public sealed class RiskOptions
     public decimal MinimumRewardRisk { get; set; } = 2.0m;
     public bool IncludeChargesInRisk { get; set; } = true;
     public bool IncludeSlippageInRisk { get; set; } = true;
+    public AiApprovalMode AiApprovalMode { get; set; } = AiApprovalMode.BlockOnReject;
+    public bool EnableAiDisagreementGate { get; set; } = true;
+    public int MinimumAiConfidenceScore { get; set; } = 7;
+    public bool BlockOnAiFallback { get; set; } = true;
+    public bool AiHistoricalFeedbackEnabled { get; set; } = true;
+    public int AiHistoricalFeedbackMinimumSamples { get; set; } = 20;
+    public int AiHistoricalFeedbackLookbackTrades { get; set; } = 200;
     public decimal EffectivePerTradeCapitalPct => Math.Clamp(PerTradeCapitalPct <= 0m ? 0.25m : PerTradeCapitalPct, 0.01m, 0.25m);
     public decimal EffectiveMaxCapitalPerTradeInr => Math.Round(CapitalInr * EffectivePerTradeCapitalPct, 2);
     public decimal EffectiveMaxLossPerTradeInr =>

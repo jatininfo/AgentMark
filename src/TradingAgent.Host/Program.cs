@@ -256,6 +256,8 @@ builder.Services.AddSingleton<DhanLiveExecutionAdapter>();
 builder.Services.AddSingleton<IExecutionAdapter, DynamicExecutionAdapter>();
 builder.Services.AddSingleton<IPositionMonitor, AdaptivePositionMonitor>();
 builder.Services.AddSingleton<IPreTradeRiskGate, PreTradeRiskGate>();
+builder.Services.AddSingleton<IAiPerformanceFeedbackService, AiPerformanceFeedbackService>();
+builder.Services.AddSingleton<IAiGateEvaluator, AiGateEvaluator>();
 builder.Services.AddSingleton<IProposalOrchestrator, ProposalOrchestrator>();
 builder.Services.AddSingleton<IScannerSignalExecutor, ScannerSignalExecutor>();
 builder.Services.AddSingleton<IKillSwitchService, KillSwitchService>();

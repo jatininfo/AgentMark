@@ -55,7 +55,22 @@ public sealed record AiEnrichmentResult(
     int ConfidenceScore,
     IReadOnlyList<string> SummaryRationale,
     bool UsedFallback,
-    string? FallbackReason = null);
+    string? FallbackReason = null,
+    bool ApprovedForExecution = true,
+    AiAlignment Alignment = AiAlignment.Unknown);
+
+public sealed record AiGateDecision(
+    bool Allowed,
+    AiApprovalMode Mode,
+    int RawScore,
+    decimal CalibratedScore,
+    int MinimumScore,
+    bool AiApproved,
+    bool UsedFallback,
+    AiAlignment Alignment,
+    bool Disagreement,
+    int HistoricalSampleCount,
+    string Reason);
 
 public sealed record TradeProposal(
     Guid ProposalId,
@@ -78,7 +93,17 @@ public sealed record TradeProposal(
     DateTime? DecidedAtUtc = null,
     string? DecisionNotes = null,
     long? TelegramMessageId = null,
-    Guid? PortfolioId = null);
+    Guid? PortfolioId = null,
+    AiApprovalMode AiApprovalMode = AiApprovalMode.Disabled,
+    decimal AiCalibratedScore = 0m,
+    int AiMinimumScore = 0,
+    bool AiApprovedForExecution = true,
+    bool AiUsedFallback = false,
+    AiAlignment AiAlignment = AiAlignment.Unknown,
+    bool AiDisagreement = false,
+    int AiHistoricalSampleCount = 0,
+    string? AiGateReason = null,
+    bool AiGateAllowed = true);
 
 public sealed record OrderRequest(
     string CorrelationId,

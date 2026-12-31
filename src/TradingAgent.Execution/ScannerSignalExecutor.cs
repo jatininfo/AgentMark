@@ -38,6 +38,9 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
     private readonly IMarketFeedSubscriptionManager? _subscriptionManager;
     private readonly IMarketRealtimePublisher? _realtime;
     private readonly ISignalScoringWorkflow? _scoringWorkflow;
+    private readonly IAiPerformanceFeedbackService? _aiFeedback;
+    private readonly IAiGateEvaluator _aiGateEvaluator;
+    private readonly bool _aiGateConfigured;
     private readonly SemaphoreSlim _slotLock = new(1, 1);
 
     public ScannerSignalExecutor(
@@ -56,7 +59,9 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         IMarketFeedSubscriptionManager? subscriptionManager = null,
         IMarketRealtimePublisher? realtime = null,
         IPortfolioService? portfolioService = null,
-        ISignalScoringWorkflow? scoringWorkflow = null)
+        ISignalScoringWorkflow? scoringWorkflow = null,
+        IAiPerformanceFeedbackService? aiFeedback = null,
+        IAiGateEvaluator? aiGateEvaluator = null)
     {
         _settings = settings;
         _executionAdapter = executionAdapter;
@@ -74,6 +79,9 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
         _subscriptionManager = subscriptionManager;
         _realtime = realtime;
         _scoringWorkflow = scoringWorkflow;
+        _aiFeedback = aiFeedback;
+        _aiGateEvaluator = aiGateEvaluator ?? new AiGateEvaluator();
+        _aiGateConfigured = aiFeedback is not null || aiGateEvaluator is not null;
     }
 
     public async Task<int> ExecuteConfirmedCandidatesAsync(ScannerRunRecord run, CancellationToken ct = default)
@@ -336,6 +344,32 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                 UsedFallback: true,
                 FallbackReason: "ISignalScoringWorkflow not configured");
 
+        var feedback = _aiGateConfigured && _riskOptions.AiHistoricalFeedbackEnabled && _aiFeedback is not null
+            ? await _aiFeedback.GetSnapshotAsync(
+                aiResult.ConfidenceScore,
+                nowUtc,
+                _riskOptions.AiHistoricalFeedbackLookbackTrades,
+                _riskOptions.AiHistoricalFeedbackMinimumSamples,
+                ct)
+            : new AiPerformanceSnapshot(
+                0,
+                0m,
+                0m,
+                Math.Clamp(aiResult.ConfidenceScore, 1, 10),
+                "Historical AI feedback disabled.");
+        var aiGate = _aiGateConfigured
+            ? _aiGateEvaluator.Evaluate(aiResult, feedback, _riskOptions)
+            : new AiGateDecision(true, AiApprovalMode.Disabled, Math.Clamp(aiResult.ConfidenceScore, 1, 10),
+                Math.Clamp(aiResult.ConfidenceScore, 1, 10), 0, aiResult.ApprovedForExecution,
+                aiResult.UsedFallback, aiResult.Alignment, false, 0, "AI gate services not configured.");
+        if (!aiGate.Allowed)
+        {
+            var reason = $"Scanner {scannerId} — {aiGate.Reason}";
+            _logger.LogInformation("Blocking scanner proposal for {Symbol}: {Reason}", c.Symbol, reason);
+            await _telegram.SendAlertAsync($"⚠️ SCANNER AI GATE BLOCKED ({c.Symbol}): {aiGate.Reason}", ct);
+            return new ScannerTradeActionResult(false, "AiGateBlocked", null, reason);
+        }
+
         // Approval-required path (LIVE safe default, or PAPER with auto-paper off, or forceApproval):
         // Create HITL proposal (Status = Notified) and ask user in Telegram + Dashboard UI.
         if (!shouldAutoExecute)
@@ -371,7 +405,17 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
                 entry, sl, t1, sl, maxRisk, aiResult.ConfidenceScore,
                 rationaleList,
                 ProposalStatus.Created, nowUtc, nowUtc.AddMinutes(ttlMinutes),
-                PortfolioId: portfolioId);
+                 PortfolioId: portfolioId,
+                 AiApprovalMode: aiGate.Mode,
+                 AiCalibratedScore: aiGate.CalibratedScore,
+                 AiMinimumScore: aiGate.MinimumScore,
+                 AiApprovedForExecution: aiGate.AiApproved,
+                 AiUsedFallback: aiGate.UsedFallback,
+                 AiAlignment: aiGate.Alignment,
+                 AiDisagreement: aiGate.Disagreement,
+                 AiHistoricalSampleCount: aiGate.HistoricalSampleCount,
+                 AiGateReason: aiGate.Reason,
+                 AiGateAllowed: aiGate.Allowed);
 
             await _proposalRepo.CreateAsync(hitlProposal, ct);
             await _redis.SetLtpAsync(securityId, entry, ct);
@@ -411,7 +455,17 @@ public sealed class ScannerSignalExecutor : IScannerSignalExecutor
             entry, sl, t1, sl, maxRisk, aiResult.ConfidenceScore,
             autoRationale,
             ProposalStatus.Notified, nowUtc, nowUtc.AddMinutes(5),
-            PortfolioId: portfolioId);
+             PortfolioId: portfolioId,
+             AiApprovalMode: aiGate.Mode,
+             AiCalibratedScore: aiGate.CalibratedScore,
+             AiMinimumScore: aiGate.MinimumScore,
+             AiApprovedForExecution: aiGate.AiApproved,
+             AiUsedFallback: aiGate.UsedFallback,
+             AiAlignment: aiGate.Alignment,
+             AiDisagreement: aiGate.Disagreement,
+             AiHistoricalSampleCount: aiGate.HistoricalSampleCount,
+             AiGateReason: aiGate.Reason,
+             AiGateAllowed: aiGate.Allowed);
 
         await _proposalRepo.CreateAsync(proposal, ct);
         await _proposalRepo.UpdateStatusAsync(proposal.ProposalId, ProposalStatus.Notified, "Auto-evaluating scanner setup", ct: ct);

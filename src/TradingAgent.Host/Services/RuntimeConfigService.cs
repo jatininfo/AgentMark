@@ -57,7 +57,14 @@ public sealed record RiskConfigPatch(
     decimal? PreferredOptionStopPoints = null,
     decimal? MinimumRewardRisk = null,
     bool? IncludeChargesInRisk = null,
-    bool? IncludeSlippageInRisk = null);
+    bool? IncludeSlippageInRisk = null,
+    string? AiApprovalMode = null,
+    bool? EnableAiDisagreementGate = null,
+    int? MinimumAiConfidenceScore = null,
+    bool? BlockOnAiFallback = null,
+    bool? AiHistoricalFeedbackEnabled = null,
+    int? AiHistoricalFeedbackMinimumSamples = null,
+    int? AiHistoricalFeedbackLookbackTrades = null);
 
 public sealed record StrategyConfigPatch(
     string? Name = null,
@@ -344,7 +351,14 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
                 preferredOptionStopPoints = _risk.PreferredOptionStopPoints,
                 minimumRewardRisk = _risk.MinimumRewardRisk,
                 includeChargesInRisk = _risk.IncludeChargesInRisk,
-                includeSlippageInRisk = _risk.IncludeSlippageInRisk
+                includeSlippageInRisk = _risk.IncludeSlippageInRisk,
+                aiApprovalMode = _risk.AiApprovalMode.ToString(),
+                enableAiDisagreementGate = _risk.EnableAiDisagreementGate,
+                minimumAiConfidenceScore = _risk.MinimumAiConfidenceScore,
+                blockOnAiFallback = _risk.BlockOnAiFallback,
+                aiHistoricalFeedbackEnabled = _risk.AiHistoricalFeedbackEnabled,
+                aiHistoricalFeedbackMinimumSamples = _risk.AiHistoricalFeedbackMinimumSamples,
+                aiHistoricalFeedbackLookbackTrades = _risk.AiHistoricalFeedbackLookbackTrades
             },
             strategy = new
             {
@@ -553,6 +567,10 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
                 if (rp.SymbolCooldownMinutes is < 0 or > 1440) return (false, "Risk.SymbolCooldownMinutes must be between 0 and 1440.", [], false);
                 if (rp.BacktestCostPerLotRoundTripInr is < 0) return (false, "Risk.BacktestCostPerLotRoundTripInr cannot be negative.", [], false);
                 if (rp.MaximumTotalLossPerTradeInr is < 0) return (false, "Risk.MaximumTotalLossPerTradeInr cannot be negative.", [], false);
+                if (rp.AiApprovalMode is not null && !Enum.TryParse<AiApprovalMode>(rp.AiApprovalMode, true, out _)) return (false, "Risk.AiApprovalMode is invalid.", [], false);
+                if (rp.MinimumAiConfidenceScore is < 1 or > 10) return (false, "Risk.MinimumAiConfidenceScore must be between 1 and 10.", [], false);
+                if (rp.AiHistoricalFeedbackMinimumSamples is < 1 or > 10000) return (false, "Risk.AiHistoricalFeedbackMinimumSamples must be between 1 and 10000.", [], false);
+                if (rp.AiHistoricalFeedbackLookbackTrades is < 1 or > 10000) return (false, "Risk.AiHistoricalFeedbackLookbackTrades must be between 1 and 10000.", [], false);
 
                 if (rp.CapitalInr.HasValue) _risk.CapitalInr = rp.CapitalInr.Value;
                 if (rp.MaxRiskPerTradePct.HasValue) _risk.MaxRiskPerTradePct = rp.MaxRiskPerTradePct.Value;
@@ -569,6 +587,13 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
                 if (rp.MinimumRewardRisk.HasValue) _risk.MinimumRewardRisk = rp.MinimumRewardRisk.Value;
                 if (rp.IncludeChargesInRisk.HasValue) _risk.IncludeChargesInRisk = rp.IncludeChargesInRisk.Value;
                 if (rp.IncludeSlippageInRisk.HasValue) _risk.IncludeSlippageInRisk = rp.IncludeSlippageInRisk.Value;
+                if (rp.AiApprovalMode is not null && Enum.TryParse<AiApprovalMode>(rp.AiApprovalMode, true, out var aiMode)) _risk.AiApprovalMode = aiMode;
+                if (rp.EnableAiDisagreementGate.HasValue) _risk.EnableAiDisagreementGate = rp.EnableAiDisagreementGate.Value;
+                if (rp.MinimumAiConfidenceScore.HasValue) _risk.MinimumAiConfidenceScore = rp.MinimumAiConfidenceScore.Value;
+                if (rp.BlockOnAiFallback.HasValue) _risk.BlockOnAiFallback = rp.BlockOnAiFallback.Value;
+                if (rp.AiHistoricalFeedbackEnabled.HasValue) _risk.AiHistoricalFeedbackEnabled = rp.AiHistoricalFeedbackEnabled.Value;
+                if (rp.AiHistoricalFeedbackMinimumSamples.HasValue) _risk.AiHistoricalFeedbackMinimumSamples = rp.AiHistoricalFeedbackMinimumSamples.Value;
+                if (rp.AiHistoricalFeedbackLookbackTrades.HasValue) _risk.AiHistoricalFeedbackLookbackTrades = rp.AiHistoricalFeedbackLookbackTrades.Value;
                 changed.Add("risk");
             }
 
@@ -833,6 +858,13 @@ public sealed class RuntimeConfigService : IRuntimeConfigService
         dst.MinimumRewardRisk = src.MinimumRewardRisk;
         dst.IncludeChargesInRisk = src.IncludeChargesInRisk;
         dst.IncludeSlippageInRisk = src.IncludeSlippageInRisk;
+        dst.AiApprovalMode = src.AiApprovalMode;
+        dst.EnableAiDisagreementGate = src.EnableAiDisagreementGate;
+        dst.MinimumAiConfidenceScore = src.MinimumAiConfidenceScore;
+        dst.BlockOnAiFallback = src.BlockOnAiFallback;
+        dst.AiHistoricalFeedbackEnabled = src.AiHistoricalFeedbackEnabled;
+        dst.AiHistoricalFeedbackMinimumSamples = src.AiHistoricalFeedbackMinimumSamples;
+        dst.AiHistoricalFeedbackLookbackTrades = src.AiHistoricalFeedbackLookbackTrades;
     }
 
     private static void CopyStrategy(StrategyOptions src, StrategyOptions dst)

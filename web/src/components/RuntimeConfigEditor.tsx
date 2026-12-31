@@ -96,6 +96,20 @@ const TextField: React.FC<{
   </div>
 );
 
+const SelectField: React.FC<{
+  label: string;
+  value: string;
+  options: string[];
+  onChange: (val: string) => void;
+}> = ({ label, value, options, onChange }) => (
+  <div className="kv-item" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+    <label className="kv-key">{label}</label>
+    <select className="input mono" value={value} onChange={(e) => onChange(e.target.value)}>
+      {options.map((option) => <option key={option} value={option}>{option}</option>)}
+    </select>
+  </div>
+);
+
 const ToggleField: React.FC<{
   label: string;
   checked: boolean;
@@ -197,6 +211,13 @@ export const RuntimeConfigEditor: React.FC<Props> = ({ config, nowMs }) => {
       minimumRewardRisk: toNum(r.minimumRewardRisk, 2),
       includeChargesInRisk: toBool(r.includeChargesInRisk, true),
       includeSlippageInRisk: toBool(r.includeSlippageInRisk, true),
+      aiApprovalMode: toStr(r.aiApprovalMode, 'BlockOnReject'),
+      enableAiDisagreementGate: toBool(r.enableAiDisagreementGate, true),
+      minimumAiConfidenceScore: toNum(r.minimumAiConfidenceScore, 7),
+      blockOnAiFallback: toBool(r.blockOnAiFallback, true),
+      aiHistoricalFeedbackEnabled: toBool(r.aiHistoricalFeedbackEnabled, true),
+      aiHistoricalFeedbackMinimumSamples: toNum(r.aiHistoricalFeedbackMinimumSamples, 20),
+      aiHistoricalFeedbackLookbackTrades: toNum(r.aiHistoricalFeedbackLookbackTrades, 200),
     });
 
     setStrategy({
@@ -422,6 +443,13 @@ export const RuntimeConfigEditor: React.FC<Props> = ({ config, nowMs }) => {
             <ToggleField label="Allow 1-Lot Floor Override" checked={!!risk.allowOneLotFloorOverride} onChange={(v) => setRisk({ ...risk, allowOneLotFloorOverride: v })} />
             <ToggleField label="Include Charges in Risk" checked={!!risk.includeChargesInRisk} onChange={(v) => setRisk({ ...risk, includeChargesInRisk: v })} />
             <ToggleField label="Include Slippage in Risk" checked={!!risk.includeSlippageInRisk} onChange={(v) => setRisk({ ...risk, includeSlippageInRisk: v })} />
+            <SelectField label="AI Approval Mode" value={risk.aiApprovalMode ?? 'BlockOnReject'} options={['Disabled', 'Advisory', 'BlockOnReject', 'RequireApproval']} onChange={(v) => setRisk({ ...risk, aiApprovalMode: v })} />
+            <TextField label="Minimum AI Confidence (1-10)" type="number" min={1} max={10} value={risk.minimumAiConfidenceScore ?? 7} hint="Default: 7/10" onChange={(v) => setRisk({ ...risk, minimumAiConfidenceScore: Number(v) })} />
+            <ToggleField label="Block AI/Deterministic Disagreement" checked={!!risk.enableAiDisagreementGate} onChange={(v) => setRisk({ ...risk, enableAiDisagreementGate: v })} />
+            <ToggleField label="Block Deterministic AI Fallback" checked={!!risk.blockOnAiFallback} onChange={(v) => setRisk({ ...risk, blockOnAiFallback: v })} />
+            <ToggleField label="Enable Historical AI Calibration" checked={!!risk.aiHistoricalFeedbackEnabled} onChange={(v) => setRisk({ ...risk, aiHistoricalFeedbackEnabled: v })} />
+            <TextField label="Calibration Minimum Samples" type="number" min={1} max={10000} value={risk.aiHistoricalFeedbackMinimumSamples ?? 20} onChange={(v) => setRisk({ ...risk, aiHistoricalFeedbackMinimumSamples: Number(v) })} />
+            <TextField label="Calibration Lookback Trades" type="number" min={1} max={10000} value={risk.aiHistoricalFeedbackLookbackTrades ?? 200} onChange={(v) => setRisk({ ...risk, aiHistoricalFeedbackLookbackTrades: Number(v) })} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button className="btn btn-primary" disabled={saving} onClick={() => savePatch('Risk Gate settings', { risk })}>

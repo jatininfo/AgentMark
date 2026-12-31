@@ -310,6 +310,16 @@ export interface ProposalItem {
   structuralSlFutures: number;
   maxRiskInr: number;
   aiConfidenceScore: number;
+  aiApprovalMode: string;
+  aiCalibratedScore: number;
+  aiMinimumScore: number;
+  aiApprovedForExecution: boolean;
+  aiUsedFallback: boolean;
+  aiAlignment: string;
+  aiDisagreement: boolean;
+  aiHistoricalSampleCount: number;
+  aiGateAllowed: boolean;
+  aiGateReason: string | null;
   aiRationale: string[];
   status: string;
   isActionable: boolean;
