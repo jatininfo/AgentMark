@@ -268,6 +268,7 @@ public interface IPositionMonitor
     Task OnOptionTickAsync(Tick tick, CancellationToken ct = default);
     Task OnFuturesCandleCloseAsync(Candle closedCandle, decimal ema9, CancellationToken ct = default);
     Task OnOrderUpdateAsync(OrderUpdateEvent orderUpdate, CancellationToken ct = default);
+    Task<bool> SquareOffAsync(Guid positionId, ExitReason reason, CancellationToken ct = default);
     Task SquareOffAllAsync(ExitReason reason, CancellationToken ct = default);
     Task RehydrateAsync(CancellationToken ct = default);
 }

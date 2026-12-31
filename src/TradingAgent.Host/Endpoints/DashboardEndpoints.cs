@@ -1364,6 +1364,32 @@ public static class DashboardEndpoints
             });
         });
 
+        write.MapPost("/positions/{positionId:guid}/squareoff", async (
+            Guid positionId,
+            IPositionMonitor monitor,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var squaredOff = await monitor.SquareOffAsync(positionId, ExitReason.ManualKillSwitch, ct);
+            if (!squaredOff)
+            {
+                return Results.NotFound(new
+                {
+                    error = "Open position not found or already closed.",
+                    positionId,
+                    generatedAtUtc = clock.UtcNow
+                });
+            }
+
+            return Results.Ok(new
+            {
+                positionId,
+                squaredOffCount = 1,
+                remainingOpenCount = monitor.OpenPositions.Count,
+                generatedAtUtc = clock.UtcNow
+            });
+        });
+
         write.MapPost("/system/kill", async (
             KillSwitchRequest? body,
             IKillSwitchService killSwitch,

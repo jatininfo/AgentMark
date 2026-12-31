@@ -354,6 +354,32 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         }
     }
 
+    public async Task<bool> SquareOffAsync(Guid positionId, ExitReason reason, CancellationToken ct = default)
+    {
+        if (!_positions.TryGetValue(positionId, out var position) || position.IsClosed)
+        {
+            return false;
+        }
+
+        var gate = _positionLocks.GetOrAdd(positionId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (!_positions.TryGetValue(positionId, out var current) || current.IsClosed)
+            {
+                return false;
+            }
+
+            var ltp = await _redis.GetLtpAsync(current.OptionSecurityId, ct) ?? current.EntryPrice;
+            await CloseRemainingAsync(current, ltp, reason, ct);
+            return true;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     private async Task ExecuteTargetOneScalingAsync(PositionState current, decimal marketLtp, CancellationToken ct)
     {
         var lotCount = current.RemainingQuantity / Math.Max(1, current.LotSize);

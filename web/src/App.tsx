@@ -161,7 +161,7 @@ export function App() {
   const [selectedRun, setSelectedRun] = useState<ScannerRunRecord | null>(null);
   const [lastBacktest, setLastBacktest] = useState<BacktestRunResult | null>(null);
   const [runningBacktest, setRunningBacktest] = useState(false);
-  const [confirmModal, setConfirmModal] = useState<null | 'kill' | 'squareoff'>(null);
+  const [confirmModal, setConfirmModal] = useState<null | 'kill' | 'squareoff' | { type: 'position'; positionId: string }>(null);
   const [killConfirmText, setKillConfirmText] = useState('');
   const [killReason, setKillReason] = useState('');
   const [loginToken, setLoginToken] = useState('');
@@ -181,6 +181,18 @@ export function App() {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 5000);
+  };
+
+  const executePositionSquareOff = async (positionId: string) => {
+    setConfirmModal(null);
+    setBusyAction(`squareoff:${positionId}`);
+    try {
+      await api.post(`/api/v1/positions/${positionId}/squareoff`);
+      pushToast('ok', 'Position squared off at market price.');
+      queryClient.invalidateQueries({ queryKey: ['positions'] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
+    } catch (err) { pushToast('err', err instanceof Error ? err.message : 'Position square-off failed'); }
+    finally { setBusyAction(null); }
   };
 
   const invalidatePortfolio = () => {
@@ -1048,9 +1060,23 @@ export function App() {
               nowMs={nowMs}
               busyAction={busyAction}
               onSquareOff={() => setConfirmModal('squareoff')}
+              onSquareOffPosition={(positionId) => setConfirmModal({ type: 'position', positionId })}
               onNavigate={(next) => setTab(next as TabId)}
             />
           )}
+
+      {typeof confirmModal === 'object' && confirmModal !== null && confirmModal.type === 'position' && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h3>Confirm Position Square-Off</h3>
+            <p>This immediately exits the selected position at market price. The system will remain active.</p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn" onClick={() => setConfirmModal(null)}>Cancel</button>
+              <button className="btn btn-amber" onClick={() => executePositionSquareOff(confirmModal.positionId)}>Confirm Square Off</button>
+            </div>
+          </div>
+        </div>
+      )}
 
           {tab === 'performance' && (
             <PerformancePage

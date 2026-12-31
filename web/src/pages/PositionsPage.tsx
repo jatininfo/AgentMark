@@ -25,10 +25,11 @@ interface Props {
   nowMs: number;
   busyAction: string | null;
   onSquareOff: () => void;
+  onSquareOffPosition: (positionId: string) => void;
   onNavigate?: (tab: string) => void;
 }
 
-export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyAction, onSquareOff, onNavigate }) => {
+export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyAction, onSquareOff, onSquareOffPosition, onNavigate }) => {
   const open = data?.openPositions ?? [];
   const closed = data?.closedPositions ?? [];
   const stats = data?.stats;
@@ -166,6 +167,14 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
                           Partial booked: {formatInr(p.realizedPnlInr, true)}
                         </div>
                       )}
+                      <button
+                        className="btn btn-amber btn-sm"
+                        style={{ marginTop: 8 }}
+                        disabled={busyAction !== null}
+                        onClick={() => onSquareOffPosition(p.positionId)}
+                      >
+                        <Square size={12} /> Square Off
+                      </button>
                     </div>
                   </div>
 
