@@ -26,6 +26,7 @@ export interface PortfolioSummary {
   openExposureInr: number;
   realizedPnlInr: number;
   unrealizedPnlInr: number;
+  tradePnlInr: number;
   equityInr: number;
   availableBuyingPowerInr: number;
   portfolioRiskCapInr: number;
@@ -194,6 +195,7 @@ export interface OpenPosition {
   lotSize: number;
   lotsRemaining: number;
   unrealizedPnlInr: number;
+  tradePnlInr: number;
   returnPct: number;
   structuralSlFutures: number;
   sessionVwapAtEntry: number;
@@ -253,6 +255,7 @@ export interface DailyPnlPoint {
 export interface PositionsResponse {
   openPositions: OpenPosition[];
   totalUnrealizedPnlInr: number;
+  totalOpenTradePnlInr: number;
   closedPositions: ClosedPosition[];
   stats: {
     totalTrades: number;

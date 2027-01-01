@@ -183,6 +183,17 @@ export function App() {
     }, 5000);
   };
 
+  const updatePositionProtection = async (positionId: string, stopLoss: number, target: number) => {
+    setBusyAction(`protection:${positionId}`);
+    try {
+      await api.put(`/api/v1/positions/${positionId}/protection`, { stopLoss, target });
+      pushToast('ok', 'Position stop loss and target updated.');
+      await queryClient.invalidateQueries({ queryKey: ['positions'] });
+    } catch (err) {
+      pushToast('err', err instanceof Error ? err.message : 'Protection update failed');
+    } finally { setBusyAction(null); }
+  };
+
   const executePositionSquareOff = async (positionId: string) => {
     setConfirmModal(null);
     setBusyAction(`squareoff:${positionId}`);
@@ -1061,6 +1072,7 @@ export function App() {
               busyAction={busyAction}
               onSquareOff={() => setConfirmModal('squareoff')}
               onSquareOffPosition={(positionId) => setConfirmModal({ type: 'position', positionId })}
+               onUpdateProtection={updatePositionProtection}
               onNavigate={(next) => setTab(next as TabId)}
             />
           )}

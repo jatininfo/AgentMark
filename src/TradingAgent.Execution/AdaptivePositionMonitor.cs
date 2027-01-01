@@ -70,6 +70,70 @@ public sealed class AdaptivePositionMonitor : IPositionMonitor
         _realtime = realtime;
     }
 
+    public async Task<PositionProtectionUpdateResult> UpdateProtectionLevelsAsync(
+        Guid positionId,
+        decimal? stopLoss,
+        decimal? target,
+        CancellationToken ct = default)
+    {
+        if (!_positions.TryGetValue(positionId, out var position) || position.IsClosed)
+        {
+            return new(false, "Open position not found.");
+        }
+
+        var gate = _positionLocks.GetOrAdd(positionId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (!_positions.TryGetValue(positionId, out var current) || current.IsClosed)
+            {
+                return new(false, "Open position not found.");
+            }
+
+            var nextSl = stopLoss ?? current.HardSlPrice;
+            var nextTarget = target ?? current.Target1Price;
+            var shortSpot = IsShortSpot(current);
+            var valid = shortSpot
+                ? nextTarget > 0m && nextTarget < current.EntryPrice && current.EntryPrice < nextSl
+                : nextSl > 0m && nextSl < current.EntryPrice && current.EntryPrice < nextTarget;
+            if (!valid)
+            {
+                return new(false, shortSpot
+                    ? "For this short position, target must be below entry and stop loss above entry."
+                    : "Stop loss must be below entry and target above entry.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(current.BrokerHardSlOrderId) && _executionAdapter.Mode == ExecutionMode.Live)
+            {
+                var slOrderType = _dhanOptions.UseStopLossLimitOnOptions ? OrderType.StopLoss : OrderType.StopLossMarket;
+                var limitPrice = slOrderType == OrderType.StopLoss
+                    ? Math.Max(0.05m, Math.Round(nextSl * (1m - _dhanOptions.StopLossLimitBufferPct), 2))
+                    : 0m;
+                var modify = await _executionAdapter.ModifyOrderAsync(
+                    current.BrokerHardSlOrderId,
+                    slOrderType,
+                    current.RemainingQuantity,
+                    limitPrice,
+                    nextSl,
+                    ct);
+                if (!modify.Succeeded)
+                {
+                    return new(false, $"Broker stop-loss modification failed: {modify.ErrorMessage ?? "unknown error"}.");
+                }
+            }
+
+            var updated = current with { HardSlPrice = nextSl, Target1Price = nextTarget };
+            _positions[positionId] = updated;
+            await _positionRepository.UpsertAsync(updated, ct);
+            await PublishPositionChangedAsync("protection-updated", updated, GetLastLtp(updated.OptionSecurityId) ?? updated.EntryPrice, ct);
+            return new(true, "Stop loss and target updated.", updated);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     public async Task RehydrateAsync(CancellationToken ct = default)
     {
         var open = await _positionRepository.GetOpenPositionsAsync(ct);

@@ -1,3 +1,4 @@
+cd D:\Source\Repos\AgentMark
 git fetch
 git pull
 $BuildNumber = & (Join-Path $PSScriptRoot "scripts/bump-build.ps1")

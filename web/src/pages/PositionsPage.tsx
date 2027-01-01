@@ -1,5 +1,5 @@
-import React from 'react';
-import { Square, TrendingDown, TrendingUp } from 'lucide-react';
+import React, { useState } from 'react';
+import { Maximize2, Minimize2, Save, Square, TrendingDown, TrendingUp } from 'lucide-react';
 import {
   Bar,
   CartesianGrid,
@@ -12,7 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { OverviewResponse, PositionsResponse } from '../types';
+import type { OpenPosition, OverviewResponse, PositionsResponse } from '../types';
 import { formatInr, formatIstDateTime, formatPct, formatPrice } from '../lib/format';
 import { PriceRangeLadder, RadialGauge, TimestampBadge } from '../components/Infographics';
 import { ExpandableCard } from '../components/ExpandableCard';
@@ -26,10 +26,42 @@ interface Props {
   busyAction: string | null;
   onSquareOff: () => void;
   onSquareOffPosition: (positionId: string) => void;
+  onUpdateProtection: (positionId: string, stopLoss: number, target: number) => Promise<void>;
   onNavigate?: (tab: string) => void;
 }
 
-export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyAction, onSquareOff, onSquareOffPosition, onNavigate }) => {
+const ProtectionEditor: React.FC<{
+  position: OpenPosition;
+  busy: boolean;
+  onSave: (stopLoss: number, target: number) => Promise<void>;
+}> = ({ position, busy, onSave }) => {
+  const [stopLoss, setStopLoss] = useState(String(position.hardSlPrice));
+  const [target, setTarget] = useState(String(position.target1Price));
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'end', gap: 8, flexWrap: 'wrap' }}>
+      <label className="kv-item" style={{ minWidth: 130 }}>
+        <span className="kv-key">Override SL</span>
+        <input className="input mono" type="number" step="0.05" value={stopLoss} onChange={(e) => setStopLoss(e.target.value)} />
+      </label>
+      <label className="kv-item" style={{ minWidth: 130 }}>
+        <span className="kv-key">Override Target</span>
+        <input className="input mono" type="number" step="0.05" value={target} onChange={(e) => setTarget(e.target.value)} />
+      </label>
+      <button
+        className="btn btn-sm btn-primary"
+        disabled={busy || !Number(stopLoss) || !Number(target)}
+        onClick={() => onSave(Number(stopLoss), Number(target))}
+      >
+        <Save size={12} /> Update Levels
+      </button>
+    </div>
+  );
+};
+
+export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyAction, onSquareOff, onSquareOffPosition, onUpdateProtection, onNavigate }) => {
+  const [openFullscreen, setOpenFullscreen] = useState(false);
+  const [analyticsFullscreen, setAnalyticsFullscreen] = useState<'chart' | 'summary' | null>(null);
   const open = data?.openPositions ?? [];
   const closed = data?.closedPositions ?? [];
   const stats = data?.stats;
@@ -44,7 +76,7 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
       {data?.dbError && <div className="banner warn">PostgreSQL unavailable: {data.dbError}</div>}
 
       {/* Open Positions */}
-      <div className="card">
+      <div className={`card ${openFullscreen ? 'card-fullscreen' : ''}`}>
         <div className="card-header" style={{ flexWrap: 'wrap' }}>
           <div>
             <h2 className="card-title">
@@ -55,10 +87,18 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
               <strong className={`mono ${(data?.totalUnrealizedPnlInr ?? 0) >= 0 ? 'pos' : 'neg'}`}>
                 {formatInr(data?.totalUnrealizedPnlInr ?? 0, true)}
               </strong>
+              {' · '}Trade P&amp;L:{' '}
+              <strong className={`mono ${(data?.totalOpenTradePnlInr ?? 0) >= 0 ? 'pos' : 'neg'}`}>
+                {formatInr(data?.totalOpenTradePnlInr ?? 0, true)}
+              </strong>
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <TimestampBadge utc={data?.generatedAtUtc} nowMs={nowMs} prefix="MTM" />
+            <button type="button" className="btn btn-sm fullscreen-btn" onClick={() => setOpenFullscreen((value) => !value)}>
+              {openFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {openFullscreen ? 'Exit' : 'Full Screen'}
+            </button>
             <button
               className="btn btn-amber btn-sm"
               disabled={open.length === 0 || busyAction !== null}
@@ -180,6 +220,19 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
 
                 <PriceRangeLadder sl={p.hardSlPrice} entry={p.entryPrice} target={p.target1Price} current={p.currentLtp} />
 
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div className="mono" style={{ fontSize: 12 }}>
+                    Trade P&amp;L: <strong className={p.tradePnlInr >= 0 ? 'pos' : 'neg'}>{formatInr(p.tradePnlInr, true)}</strong>
+                    {' · '}Unrealized: <strong className={p.unrealizedPnlInr >= 0 ? 'pos' : 'neg'}>{formatInr(p.unrealizedPnlInr, true)}</strong>
+                    {p.realizedPnlInr !== 0 && ` · Realized: ${formatInr(p.realizedPnlInr, true)}`}
+                  </div>
+                  <ProtectionEditor
+                    position={p}
+                    busy={busyAction === `protection:${p.positionId}`}
+                    onSave={(stopLoss, target) => onUpdateProtection(p.positionId, stopLoss, target)}
+                  />
+                </div>
+
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 4 }}>
                     <span className="muted">Adaptive Time-Stop Progress</span>
@@ -203,13 +256,17 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
 
       {/* Analytics Row */}
       <div className="grid-12">
-        <div className="card span-8">
+        <div className={`card span-8 ${analyticsFullscreen === 'chart' ? 'card-fullscreen' : ''}`}>
           <div className="card-header">
             <div>
               <h2 className="card-title">Daily Realized P&L & Cumulative Equity Curve</h2>
               <div className="card-subtitle">Bars = daily P&L (₹), Line = cumulative realized P&L (₹)</div>
             </div>
             <TimestampBadge utc={data?.generatedAtUtc} nowMs={nowMs} />
+            <button type="button" className="btn btn-sm fullscreen-btn" onClick={() => setAnalyticsFullscreen(analyticsFullscreen === 'chart' ? null : 'chart')}>
+              {analyticsFullscreen === 'chart' ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {analyticsFullscreen === 'chart' ? 'Exit' : 'Full Screen'}
+            </button>
           </div>
           {!stats || stats.dailyPnlSeries.length === 0 ? (
             <div className="empty-state" style={{ height: 250, justifyContent: 'center' }}>
@@ -240,12 +297,16 @@ export const PositionsPage: React.FC<Props> = ({ data, overview, nowMs, busyActi
           )}
         </div>
 
-        <div className="card span-4" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className={`card span-4 ${analyticsFullscreen === 'summary' ? 'card-fullscreen' : ''}`} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div className="card-header" style={{ marginBottom: 0 }}>
             <div>
               <h2 className="card-title">Performance Summary</h2>
               <div className="card-subtitle">Across {stats?.totalTrades ?? 0} closed trades</div>
             </div>
+            <button type="button" className="btn btn-sm fullscreen-btn" onClick={() => setAnalyticsFullscreen(analyticsFullscreen === 'summary' ? null : 'summary')}>
+              {analyticsFullscreen === 'summary' ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {analyticsFullscreen === 'summary' ? 'Exit' : 'Full Screen'}
+            </button>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around', gap: 12 }}>
             <RadialGauge

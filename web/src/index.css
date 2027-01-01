@@ -636,7 +636,8 @@ body,
 /* Tables */
 .table-wrap {
   width: 100%;
-  overflow-x: auto;
+  max-height: 65vh;
+  overflow: auto;
 }
 
 table.data-table {
@@ -646,6 +647,10 @@ table.data-table {
 }
 
 table.data-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-surface);
   text-align: left;
   padding: 9px 10px;
   font-size: 10.5px;

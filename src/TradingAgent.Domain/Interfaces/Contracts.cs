@@ -24,6 +24,11 @@ public sealed record AiPerformanceSnapshot(
     decimal CalibratedScore,
     string Summary);
 
+public sealed record PositionProtectionUpdateResult(
+    bool Succeeded,
+    string Message,
+    PositionState? Position = null);
+
 public interface IAiPerformanceFeedbackService
 {
     Task<AiPerformanceSnapshot> GetSnapshotAsync(
@@ -295,6 +300,7 @@ public interface IPositionMonitor
     Task OnFuturesCandleCloseAsync(Candle closedCandle, decimal ema9, CancellationToken ct = default);
     Task OnOrderUpdateAsync(OrderUpdateEvent orderUpdate, CancellationToken ct = default);
     Task<bool> SquareOffAsync(Guid positionId, ExitReason reason, CancellationToken ct = default);
+    Task<PositionProtectionUpdateResult> UpdateProtectionLevelsAsync(Guid positionId, decimal? stopLoss, decimal? target, CancellationToken ct = default);
     Task SquareOffAllAsync(ExitReason reason, CancellationToken ct = default);
     Task RehydrateAsync(CancellationToken ct = default);
 }

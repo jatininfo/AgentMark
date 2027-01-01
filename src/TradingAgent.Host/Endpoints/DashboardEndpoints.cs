@@ -17,6 +17,7 @@ namespace TradingAgent.Host.Endpoints;
 
 public sealed record ProposalDecisionRequest(string Action);
 public sealed record KillSwitchRequest(string? Reason = null);
+public sealed record PositionProtectionRequest(decimal? StopLoss = null, decimal? Target = null);
 public sealed record LoginRequest(string Token);
 public sealed record UpdateExecutionSettingsRequest(
     string? ExecutionMode = null,
@@ -148,6 +149,7 @@ public static class DashboardEndpoints
             var nowUtc = clock.UtcNow;
             var openList = new List<object>();
             decimal totalUnrealized = 0m;
+            decimal totalOpenTradePnl = 0m;
              var portfolioSummaries = new List<PortfolioSummary>();
              foreach (var portfolio in await portfolioService.GetPortfoliosAsync("default", ct))
              {
@@ -169,6 +171,7 @@ public static class DashboardEndpoints
                 var elapsedMin = Math.Max(0, (nowUtc - p.OpenedAtUtc).TotalMinutes);
                 var timeStopPct = p.TimeStopMinutes > 0 ? Math.Min(100, elapsedMin / p.TimeStopMinutes * 100) : 0;
                 totalUnrealized += unrealized;
+                 totalOpenTradePnl += unrealized + p.RealizedPnlInr;
 
                 openList.Add(new
                 {
@@ -190,6 +193,7 @@ public static class DashboardEndpoints
                     p.LotSize,
                     lotsRemaining = p.RemainingQuantity / Math.Max(1, p.LotSize),
                     unrealizedPnlInr = Math.Round(unrealized, 2),
+                     tradePnlInr = Math.Round(unrealized + p.RealizedPnlInr, 2),
                     returnPct = Math.Round(retPct, 2),
                     p.StructuralSlFutures,
                     p.SessionVwapAtEntry,
@@ -231,6 +235,7 @@ public static class DashboardEndpoints
             {
                 openPositions = openList,
                 totalUnrealizedPnlInr = Math.Round(totalUnrealized, 2),
+                 totalOpenTradePnlInr = Math.Round(totalOpenTradePnl, 2),
                 closedPositions = closed.Select(p => new
                 {
                     p.PositionId,
@@ -1132,6 +1137,24 @@ public static class DashboardEndpoints
         const string portfolioOwnerKey = "default";
         var portfolioRead = api.MapGroup("/portfolios").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: false));
         var portfolioWrite = api.MapGroup("/portfolios").AddEndpointFilter(DashboardAuth.RequireAuth(writeOnly: true));
+
+        write.MapPut("/positions/{positionId:guid}/protection", async (
+            Guid positionId,
+            PositionProtectionRequest? body,
+            IPositionMonitor monitor,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            if (body is null || (!body.StopLoss.HasValue && !body.Target.HasValue))
+            {
+                return Results.BadRequest(new { error = "Provide stopLoss and/or target." });
+            }
+
+            var result = await monitor.UpdateProtectionLevelsAsync(positionId, body.StopLoss, body.Target, ct);
+            return result.Succeeded
+                ? Results.Ok(new { positionId, message = result.Message, position = result.Position, generatedAtUtc = clock.UtcNow })
+                : Results.BadRequest(new { positionId, error = result.Message, generatedAtUtc = clock.UtcNow });
+        });
 
         portfolioRead.MapGet("", async (IPortfolioService portfolios, CancellationToken ct) =>
         {
